@@ -129,6 +129,8 @@ export class SpaceList {
       for (const state of Object.values(this.reconnecting)) state.busy = false;
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    // Spaces whose tab list is folded away under their row.
+    try { this.tabsFolded = new Set(JSON.parse(localStorage.getItem("spaces.tabsFolded") ?? "[]")); } catch { this.tabsFolded = new Set(); }
     if (checking()) return;
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
@@ -417,8 +419,8 @@ export class SpaceList {
       if (collapsed) return this.compact(r, t, fill);
       // The space's tabs under it, in one child so the list's scroll positions stay the same.
       const tabs = this.tabRows(r, t, ps);
-      const row = this.row(r, t, fill, fromIndex, sp);
-      return tabs.length ? v_flex().flex_none().child(row).children(tabs) : row;
+      const row = this.row(r, t, fill, fromIndex, sp, tabs.length > 0);
+      return tabs.length && !this.tabsFolded.has(r.w.id) ? v_flex().flex_none().child(row).children(tabs) : row;
     };
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -528,7 +530,36 @@ export class SpaceList {
       .when(g.behind > 0, (el) => el.child(div().flex_none().child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t, fill, fromIndex, sp) {
+  toggleTabs(id, cx) {
+    if (this.tabsFolded.has(id)) this.tabsFolded.delete(id);
+    else this.tabsFolded.add(id);
+    // Forget spaces that are gone.
+    const ids = new Set(spaces().map(s => s.id));
+    for (const k of this.tabsFolded) if (!ids.has(k)) this.tabsFolded.delete(k);
+    this.save("spaces.tabsFolded", [...this.tabsFolded]);
+    cx.notify();
+  }
+
+  // Folds or unfolds the space's tab list; it doesn't select or drag the space.
+  tabsToggle(w, t) {
+    const folded = this.tabsFolded.has(w.id);
+    return div()
+      .id(`space-tabs-toggle-${w.id}`)
+      .flex_none()
+      .size(18)
+      .rounded(4)
+      .flex()
+      .items_center()
+      .justify_center()
+      .text_color(t.dim)
+      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(folded ? "Show tabs" : "Hide tabs")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); this.toggleTabs(w.id, cx); })
+      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11));
+  }
+
+  row({ w, i, g, tree }, t, fill, fromIndex, sp, hasTabs = false) {
     const on = w.active;
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
@@ -582,7 +613,8 @@ export class SpaceList {
           .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(13).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          .when(hasTabs, el => el.child(this.tabsToggle(w, t))),
       );
   }
 
