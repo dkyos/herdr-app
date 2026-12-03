@@ -3,7 +3,7 @@
 // its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
 // switch, right-click for its menu, drag to reorder.
 
-import { div, svg } from "gpui-kit";
+import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
 
@@ -411,9 +411,14 @@ export class SpaceList {
   grouped(t, collapsed, sp, ms, colors) {
     const rows = this.ordered(sp, ms);
     const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
+    const ps = collapsed ? [] : panes();
     const draw = r => {
       const fill = markFill(t, colors[r.w.id]);
-      return collapsed ? this.compact(r, t, fill) : this.row(r, t, fill, fromIndex, sp);
+      if (collapsed) return this.compact(r, t, fill);
+      // The space's tabs under it, in one child so the list's scroll positions stay the same.
+      const tabs = this.tabRows(r, t, ps);
+      const row = this.row(r, t, fill, fromIndex, sp);
+      return tabs.length ? v_flex().flex_none().child(row).children(tabs) : row;
     };
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -579,6 +584,47 @@ export class SpaceList {
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
       );
+  }
+
+  // A space's tabs (settled ones stay put away), each shown by clicking it: tab.select
+  // also brings its space forward.
+  tabRows({ w, tree }, t, ps) {
+    const tabs = (w.tabs ?? []).filter(c => !c.settled);
+    const indent = tree ? 52 : 32;
+    return tabs.map(c => {
+      const lead = ps.find(p => p.tab === c.id && p.program?.agent) ?? ps.find(p => p.tab === c.id);
+      const program = lead?.program;
+      const name = c.named ? c.name : program?.name ?? "Terminal";
+      const on = w.active && c.active;
+      const ink = on ? t.foreground : t.dim;
+      return h_flex()
+        .id(`space-tab-${c.id}`)
+        .relative()
+        .h(24)
+        .flex_none()
+        .pl(indent)
+        .pr(8)
+        .gap(6)
+        .items_center()
+        .rounded(6)
+        .text_size(12)
+        .text_color(ink)
+        .cursor_pointer()
+        .when(on, el => el.font_medium().child(div().absolute().left(indent - 9).top(7).bottom(7).w(2).rounded(1).bg(t.accent)))
+        .hover(s => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(name)
+        .on_click((_e, cx) => { cx.stop_propagation(); run("tab.select", { id: c.id }); })
+        .on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: w.id } } });
+        })
+        .child(program?.icon
+          ? div().flex_none().opacity(on ? 1 : 0.6).child(program.tint ? svg(program.icon).size(13).text_color(ink) : image(program.icon).size(13))
+          : svg("mods/workspace-chrome/terminal.svg").size(13).flex_none().opacity(on ? 1 : 0.6))
+        .child(div().flex_1().min_w(0).truncate().child(name))
+        .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)))
+        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[c.status])));
+    });
   }
 
   compact({ w }, t, fill) {
