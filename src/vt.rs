@@ -724,6 +724,10 @@ const SCROLLBACK_MAX_LINES: usize = 10_000;
 const SCROLLBACK_MAX_BYTES: usize = 10_000_000;
 /// Units per pixel for selection gestures (see `select`).
 const SUBPIXEL: f32 = 64.0;
+// Double-click selects up to whitespace, so `localhost:3000`, a path or a URL is one word.
+// NUL stands for an empty cell; Ghostty only adds it when the defaults are used.
+const WORD_BOUNDARY: [u32; 3] = [0, '\t' as u32, ' ' as u32];
+const WORD_BOUNDARY_CODEPOINTS: GhosttyCodepoints = GhosttyCodepoints { ptr: WORD_BOUNDARY.as_ptr(), len: WORD_BOUNDARY.len() };
 
 impl Vt {
     pub fn new(cols: u16, rows: u16) -> Vt {
@@ -786,6 +790,10 @@ impl Vt {
                 ev(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG),
                 ev(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE),
             );
+            // Copied into each event, which is reused for every press and drag.
+            for e in [press, drag] {
+                ok(ghostty_selection_gesture_event_set(e, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_WORD_BOUNDARY_CODEPOINTS, &WORD_BOUNDARY_CODEPOINTS as *const _ as *const c_void), "word_boundary_codepoints");
+            }
             let mut vt = Vt {
                 term,
                 search: None,
@@ -1152,7 +1160,10 @@ impl Vt {
         } else {
             match mode {
                 "word" => {
-                    let options = GhosttyTerminalSelectWordOptions { size: std::mem::size_of::<GhosttyTerminalSelectWordOptions>(), ref_: reference, ..Default::default() };
+                    let options = GhosttyTerminalSelectWordOptions {
+                        size: std::mem::size_of::<GhosttyTerminalSelectWordOptions>(), ref_: reference,
+                        boundary_codepoints: WORD_BOUNDARY.as_ptr(), boundary_codepoints_len: WORD_BOUNDARY.len(),
+                    };
                     unsafe { ghostty_terminal_select_word(self.term, &options, &mut selection) }
                 }
                 "line" => {
@@ -2580,6 +2591,20 @@ mod tests {
         vt.select(Select::Press, 2, 0, 27.0, 5.0, 10.0, 60.0);
         vt.select(Select::Release, 2, 0, 27.0, 5.0, 10.0, 60.0);
         assert_eq!(vt.selection_text(), None);
+    }
+
+    #[test]
+    fn double_click_selects_up_to_whitespace() {
+        let mut vt = Vt::new(40, 3);
+        vt.write(b"open http://localhost:3000/a?b=1 now");
+        // Cells are 10 px wide: a double-click on "localhost" (column 12).
+        for _ in 0..2 {
+            vt.select(Select::Press, 12, 0, 125.0, 5.0, 10.0, 60.0);
+            vt.select(Select::Release, 12, 0, 125.0, 5.0, 10.0, 60.0);
+        }
+        assert_eq!(vt.selection_text().as_deref(), Some("http://localhost:3000/a?b=1"));
+        vt.select_at(Some(CellPosition { col: 2, row: 0 }), None, "word").unwrap();
+        assert_eq!(vt.selection_text().as_deref(), Some("open"));
     }
 
     #[test]
