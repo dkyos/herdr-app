@@ -272,6 +272,12 @@ export default class ClaudeSessions extends View {
   }
 
   message(t, m, i) {
+    // What Claude Code sent on its own (a finished background task) or a `!` shell command.
+    if (m.role === "notice") {
+      return h_flex().flex_none().gap(8).px(10).py(4).items_start().text_size(11).text_color(t.dim)
+        .child(div().flex_none().child(when(m.at)))
+        .child(div().flex_1().min_w(0).child(`· ${m.text || "event"}`));
+    }
     const user = m.role === "user";
     return v_flex().flex_none().gap(4).p(10).rounded(8)
       .bg(user ? t.raised : t.background)

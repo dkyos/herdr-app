@@ -13,6 +13,7 @@ import datetime
 import glob
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -22,7 +23,11 @@ CLAUDE = os.path.join(HOME, ".claude")
 PROJECTS = os.path.join(CLAUDE, "projects")
 RUNNING = os.path.join(CLAUDE, "sessions")
 CACHE = os.path.join(HOME, ".cache", "herdr-claude-sessions", "index.json")
-CACHE_VERSION = 4
+CACHE_VERSION = 5
+# User records that aren't the person's prompt: what Claude Code itself sends (a finished
+# background task) or a shell command typed with `!` and its output.
+NOT_PROMPT = ("<task-notification>", "<bash-input>", "<bash-stdout>", "<bash-stderr>", "<local-command-stdout>")
+REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>\s*", re.S)
 IDLE_GAP = 30 * 60  # seconds: a longer pause doesn't count as active time
 
 
@@ -40,6 +45,19 @@ def text_of(content):
         elif kind == "tool_use":
             tools.append(block.get("name", "tool"))
     return "\n".join(t for t in texts if t), tools
+
+
+def clean(text):
+    """A prompt without the reminders Claude Code adds to it."""
+    return REMINDER.sub("", text).strip()
+
+
+def is_prompt(d, text):
+    origin = d.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    if kind and kind != "human":
+        return False
+    return not text.lstrip().startswith(NOT_PROMPT)
 
 
 def is_tool_result(content):
@@ -135,8 +153,11 @@ def scan(path, info, stats, main):
             info["cwd"] = info["cwd"] or d.get("cwd")
             info["branch"] = d.get("gitBranch") or info["branch"]
             info["version"] = d.get("version") or info["version"]
-            info["user"] += 1
             text, _ = text_of(content)
+            if not is_prompt(d, text):
+                continue
+            text = clean(text)
+            info["user"] += 1
             stats["promptChars"] += len(text)
             if day:
                 bump(stats, day, 0)
@@ -426,6 +447,14 @@ def detail(path, limit=300):
             text, used = text_of(content)
             for t in used:
                 tools[t] = tools.get(t, 0) + 1
+            role = kind
+            if kind == "user":
+                role = "user" if is_prompt(d, text) else "notice"
+                text = clean(text)
+                if role == "notice":
+                    summary = re.search(r"<summary>(.*?)</summary>", text, re.S)
+                    text = summary.group(1) if summary else re.sub(r"<[^>]+>", " ", text)
+                    text = re.sub(r"\s+", " ", text).strip()[:300]
             text = text.strip()
             if not text and not used:
                 continue
@@ -438,7 +467,7 @@ def detail(path, limit=300):
                     last["text"] = (last["text"] + "\n\n" + text).strip()
                 last["tools"] += used
                 continue
-            messages.append({"role": kind, "text": text, "tools": used, "at": d.get("timestamp")})
+            messages.append({"role": role, "text": text, "tools": used, "at": d.get("timestamp")})
     st = os.stat(path)
     total = len(messages)
     return dict(info, id=sid, path=path, size=st.st_size, mtime=int(st.st_mtime * 1000),
