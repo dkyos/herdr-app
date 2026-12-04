@@ -2,10 +2,12 @@
 // newest first, searchable. Select one to read its facts and conversation; resume it in
 // a new tab, copy its id or resume command, show its file in Finder, or move it to the
 // Trash. `sessions.py` (next to this file) reads the files; open sessions can't be deleted.
+// Insights (insights.js) shows activity across them: prompts, tokens, tools, hours, projects.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
 import { exec, appHome, props, run, theme, notify, checking, window } from "herdr";
+import { insightsView } from "./insights.js";
 
 const PY = "/usr/bin/python3";
 const script = () => `${appHome()}/mods/claude-sessions/sessions.py`;
@@ -59,12 +61,18 @@ export default class ClaudeSessions extends View {
     this.shown = PAGE;
     this.confirming = null;
     this.busy = false;
+    this.view = props()?.view === "insights" ? "insights" : "sessions";
+    this.range = 30;
+    this.stats = null;
+    this.statsError = null;
     this.input = InputState.new({ placeholder: "Search sessions: title, prompt, folder, branch, id…" });
     this.input.on("change", (_e, cx) => { this.filter = this.input.value(); cx.notify(); });
     if (checking()) { this.loading = false; return; }
     this.refresh(cx);
+    if (this.view === "insights") this.loadStats(cx);
     // Cheap (summaries are cached): keeps live status and new sessions current.
     cx.timer.every(15000, (cx) => { if (window()?.visible) this.refresh(cx, true); });
+    cx.timer.every(60000, (cx) => { if (window()?.visible && this.view === "insights") this.loadStats(cx); });
   }
 
   refresh(cx, quiet = false) {
@@ -86,6 +94,40 @@ export default class ClaudeSessions extends View {
       else if (this.detail && still.mtime !== this.detail.mtime) this.load(still, cx);
       cx.notify();
     });
+  }
+
+  loadStats(cx) {
+    const range = this.range;
+    cx.spawn(async (cx) => {
+      try {
+        const s = await helper(["stats", String(range)], 300000);
+        if (this.range === range) { this.stats = s; this.statsError = null; }
+      } catch (e) {
+        this.statsError = String(e.message ?? e);
+      }
+      cx.notify();
+    });
+  }
+
+  setRange(days, cx) {
+    if (this.range === days) return;
+    this.range = days;
+    this.stats = null;
+    this.loadStats(cx);
+    cx.notify();
+  }
+
+  setView(view, cx) {
+    this.view = view;
+    if (view === "insights") this.loadStats(cx);
+    cx.notify();
+  }
+
+  openSession(id, cx) {
+    this.view = "sessions";
+    this.filter = "";
+    this.liveOnly = false;
+    this.select(id, cx);
   }
 
   select(id, cx) {
@@ -196,7 +238,7 @@ export default class ClaudeSessions extends View {
     return v_flex().w(380).flex_none().h_full().min_h(0).border_r_1().border_color(t.border)
       .child(v_flex().flex_none().p(10).gap(8)
         .child(h_flex().items_center().gap(8)
-          .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("Claude sessions"))
+          .child(div().flex_1().text_size(13).font_semibold().text_color(t.muted).child("Sessions"))
           .child(div().id("cs-refresh").size(26).flex().items_center().justify_center().rounded(6).text_color(t.dim)
             .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Refresh")
             .on_click((_e, cx) => this.refresh(cx))
@@ -293,8 +335,17 @@ export default class ClaudeSessions extends View {
 
   render() {
     const t = theme();
-    return h_flex().id("claude-sessions").size_full().min_h(0).bg(t.surface ?? t.background).text_color(t.foreground)
-      .child(this.list(t))
-      .child(this.detailView(t));
+    const tab = (view, label) => h_flex().id(`cs-view-${view}`).h(26).px(12).items_center().rounded(7).text_size(12.5)
+      .cursor_pointer().bg(this.view === view ? t.selected : t.background)
+      .text_color(this.view === view ? t.foreground : t.muted).hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => this.setView(view, cx)).child(label);
+    return v_flex().id("claude-sessions").size_full().min_h(0).bg(t.surface ?? t.background).text_color(t.foreground)
+      .child(h_flex().flex_none().px(12).py(8).gap(6).items_center().border_b_1().border_color(t.border)
+        .child(div().text_size(15).font_semibold().mr(8).child("Claude Code"))
+        .child(tab("sessions", "Sessions"))
+        .child(tab("insights", "Insights")))
+      .child(this.view === "insights"
+        ? insightsView(this, t)
+        : h_flex().flex_1().min_h(0).child(this.list(t)).child(this.detailView(t)));
   }
 }

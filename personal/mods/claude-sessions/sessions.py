@@ -3,11 +3,14 @@
   sessions.py list            every session, newest first (JSON array)
   sessions.py detail <file>   one session's facts and its conversation (JSON)
   sessions.py trash <file>    move a session (and its folder) to the Trash
+  sessions.py stats [days]    activity over the last <days> days (0: all), JSON
 
 Sessions are ~/.claude/projects/<project>/<id>.jsonl. Running ones are listed in
 ~/.claude/sessions/<pid>.json. Summaries are cached by file size and mtime.
 """
 
+import datetime
+import glob
 import json
 import os
 import shutil
@@ -19,7 +22,8 @@ CLAUDE = os.path.join(HOME, ".claude")
 PROJECTS = os.path.join(CLAUDE, "projects")
 RUNNING = os.path.join(CLAUDE, "sessions")
 CACHE = os.path.join(HOME, ".cache", "herdr-claude-sessions", "index.json")
-CACHE_VERSION = 2
+CACHE_VERSION = 3
+IDLE_GAP = 30 * 60  # seconds: a longer pause doesn't count as active time
 
 
 def text_of(content):
@@ -43,14 +47,29 @@ def is_tool_result(content):
         isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
 
 
-def summarize(path):
-    info = {
-        "title": None, "customTitle": None, "aiTitle": None, "summary": None,
-        "firstPrompt": None, "lastPrompt": None, "cwd": None, "branch": None,
-        "version": None, "started": None, "ended": None, "user": 0, "assistant": 0,
-        "models": [],
-    }
-    models = set()
+def local(ts):
+    """An ISO timestamp as a local datetime, or None."""
+    try:
+        return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()
+    except (AttributeError, ValueError):
+        return None
+
+
+def new_stats():
+    # days: date -> [prompts, replies, tools, input, output, cache read, cache write]
+    # heat: "weekday-hour" -> prompts (weekday 0 = Monday, local time)
+    # models: model -> [replies, input, output, cache read, cache write]
+    return {"days": {}, "heat": {}, "models": {}, "tools": {}, "promptChars": 0, "activeSec": 0}
+
+
+def bump(stats, day, i, n=1):
+    row = stats["days"].setdefault(day, [0] * 7)
+    row[i] += n
+
+
+def scan(path, info, stats, main):
+    """One pass over a session file. `info` is filled only for the main file."""
+    models, seen, last = set(), set(), None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
@@ -58,41 +77,110 @@ def summarize(path):
             except ValueError:
                 continue
             kind = d.get("type")
-            if kind == "custom-title":
-                info["customTitle"] = d.get("customTitle") or info["customTitle"]
-            elif kind == "ai-title":
-                info["aiTitle"] = d.get("aiTitle") or info["aiTitle"]
-            elif kind == "summary":
-                info["summary"] = d.get("summary") or info["summary"]
-            elif kind == "last-prompt":
-                info["lastPrompt"] = d.get("lastPrompt") or info["lastPrompt"]
-            if kind not in ("user", "assistant") or d.get("isSidechain"):
+            if main:
+                if kind == "custom-title":
+                    info["customTitle"] = d.get("customTitle") or info["customTitle"]
+                elif kind == "ai-title":
+                    info["aiTitle"] = d.get("aiTitle") or info["aiTitle"]
+                elif kind == "summary":
+                    info["summary"] = d.get("summary") or info["summary"]
+                elif kind == "last-prompt":
+                    info["lastPrompt"] = d.get("lastPrompt") or info["lastPrompt"]
+            if kind not in ("user", "assistant"):
+                continue
+            at = local(d.get("timestamp"))
+            day = at.strftime("%Y-%m-%d") if at else None
+            if main and at and not d.get("isSidechain"):
+                info["started"] = info["started"] or d["timestamp"]
+                info["ended"] = d["timestamp"]
+            if at and main:
+                if last is not None:
+                    gap = (at - last).total_seconds()
+                    if 0 < gap < IDLE_GAP:
+                        stats["activeSec"] += int(gap)
+                last = at
+            msg = d.get("message") or {}
+            content = msg.get("content")
+            if kind == "assistant":
+                # One reply is often several records sharing the message id and its usage.
+                mid = msg.get("id") or d.get("requestId") or d.get("uuid")
+                _, tools = text_of(content)
+                for t in tools:
+                    stats["tools"][t] = stats["tools"].get(t, 0) + 1
+                if day and tools:
+                    bump(stats, day, 2, len(tools))
+                if mid in seen:
+                    continue
+                seen.add(mid)
+                model = msg.get("model")
+                if main and not d.get("isSidechain"):
+                    info["assistant"] += 1
+                    if model:
+                        models.add(model)
+                u = msg.get("usage") or {}
+                tok = [u.get("input_tokens") or 0, u.get("output_tokens") or 0,
+                       u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0]
+                if model and not model.startswith("<"):
+                    m = stats["models"].setdefault(model, [0, 0, 0, 0, 0])
+                    m[0] += 1
+                    for i, n in enumerate(tok):
+                        m[i + 1] += n
+                if day:
+                    bump(stats, day, 1)
+                    for i, n in enumerate(tok):
+                        bump(stats, day, 3 + i, n)
+                continue
+            if not main or d.get("isSidechain") or d.get("isMeta") or is_tool_result(content):
                 continue
             info["cwd"] = info["cwd"] or d.get("cwd")
             info["branch"] = d.get("gitBranch") or info["branch"]
             info["version"] = d.get("version") or info["version"]
-            ts = d.get("timestamp")
-            if ts:
-                info["started"] = info["started"] or ts
-                info["ended"] = ts
-            msg = d.get("message") or {}
-            if kind == "assistant":
-                info["assistant"] += 1
-                if msg.get("model"):
-                    models.add(msg["model"])
-                continue
-            content = msg.get("content")
-            if d.get("isMeta") or is_tool_result(content):
-                continue
             info["user"] += 1
-            if info["firstPrompt"] is None:
-                text, _ = text_of(content)
-                if text.strip():
-                    info["firstPrompt"] = text.strip()[:300]
-    info["models"] = sorted(m for m in models if not m.startswith("<"))
+            text, _ = text_of(content)
+            stats["promptChars"] += len(text)
+            if day:
+                bump(stats, day, 0)
+                key = "%d-%d" % (at.weekday(), at.hour)
+                stats["heat"][key] = stats["heat"].get(key, 0) + 1
+            if info["firstPrompt"] is None and text.strip():
+                info["firstPrompt"] = text.strip()[:300]
+    if main:
+        info["models"] = sorted(m for m in models if not m.startswith("<"))
+
+
+def subagent_files(path):
+    return sorted(glob.glob(os.path.join(path[:-len(".jsonl")], "subagents", "*.jsonl")))
+
+
+def summarize(path):
+    info = {
+        "title": None, "customTitle": None, "aiTitle": None, "summary": None,
+        "firstPrompt": None, "lastPrompt": None, "cwd": None, "branch": None,
+        "version": None, "started": None, "ended": None, "user": 0, "assistant": 0,
+        "models": [],
+    }
+    stats = new_stats()
+    scan(path, info, stats, True)
+    for sub in subagent_files(path):
+        try:
+            scan(sub, None, stats, False)
+        except OSError:
+            pass
     info["title"] = (info["customTitle"] or info["aiTitle"] or info["summary"]
                      or (info["firstPrompt"] or "").split("\n")[0][:120] or None)
-    return info
+    return info, stats
+
+
+def file_key(path, st):
+    """Changes when the session or any of its sub-agents' files change."""
+    subs = []
+    for sub in subagent_files(path):
+        try:
+            ss = os.stat(sub)
+            subs.append([ss.st_size, int(ss.st_mtime)])
+        except OSError:
+            pass
+    return [st.st_size, int(st.st_mtime), len(subs), sum(a for a, _ in subs), max([b for _, b in subs] or [0])]
 
 
 def running():
@@ -137,6 +225,11 @@ def save_cache(files):
 
 
 def list_sessions():
+    return [s for s, _ in index()]
+
+
+def index():
+    """Every session with its activity stats, newest first."""
     cache, fresh, out = load_cache(), {}, []
     live = running()
     try:
@@ -155,26 +248,129 @@ def list_sessions():
                 st = os.stat(path)
             except OSError:
                 continue
-            key = [st.st_size, int(st.st_mtime)]
+            key = file_key(path, st)
             hit = cache.get(path)
             if hit and hit.get("key") == key:
-                info = hit["info"]
+                info, stats = hit["info"], hit["stats"]
             else:
                 try:
-                    info = summarize(path)
+                    info, stats = summarize(path)
                 except OSError:
                     continue
-            fresh[path] = {"key": key, "info": info}
+            fresh[path] = {"key": key, "info": info, "stats": stats}
             sid = name[:-len(".jsonl")]
             # A session with no conversation yet (opened and left) has nothing to show.
             if not info["user"] and not info["assistant"] and sid not in live:
                 continue
-            out.append(dict(info, id=sid, project=project, path=path, size=st.st_size,
-                            mtime=int(st.st_mtime * 1000), live=live.get(sid),
-                            folder=os.path.isdir(path[:-len(".jsonl")])))
+            out.append((dict(info, id=sid, project=project, path=path, size=st.st_size,
+                             mtime=int(st.st_mtime * 1000), live=live.get(sid),
+                             folder=os.path.isdir(path[:-len(".jsonl")])), stats))
     save_cache(fresh)
-    out.sort(key=lambda s: s["mtime"], reverse=True)
+    out.sort(key=lambda e: e[0]["mtime"], reverse=True)
     return out
+
+
+def streaks(active_days, today):
+    """(current, longest) runs of consecutive active days; current counts back from today."""
+    days = sorted(active_days)
+    longest = run = 0
+    prev = None
+    for d in days:
+        run = run + 1 if prev and (d - prev).days == 1 else 1
+        longest = max(longest, run)
+        prev = d
+    current, d = 0, today
+    if d not in active_days:
+        d -= datetime.timedelta(days=1)  # today not started yet: yesterday's run still counts
+    while d in active_days:
+        current += 1
+        d -= datetime.timedelta(days=1)
+    return current, longest
+
+
+def stats(days):
+    today = datetime.date.today()
+    since = (today - datetime.timedelta(days=days - 1)) if days > 0 else None
+    keep = lambda day: since is None or day >= since.isoformat()
+    daily, heat, models, tools, projects = {}, [[0] * 24 for _ in range(7)], {}, {}, {}
+    total = [0] * 7
+    sessions, prompt_chars, active_sec, top = 0, 0, 0, []
+    first_day = None
+    for s, st in index():
+        rows = {d: r for d, r in st["days"].items() if keep(d)}
+        if not rows:
+            continue
+        sessions += 1
+        p = [0] * 7
+        for d, r in rows.items():
+            acc = daily.setdefault(d, [0] * 7)
+            for i, n in enumerate(r):
+                acc[i] += n
+                p[i] += n
+                total[i] += n
+            first_day = min(first_day or d, d)
+        whole = since is None or (s.get("started") or "")[:10] >= since.isoformat()
+        # Hours, models, tools and prompt length aren't kept per day: whole sessions only,
+        # those that started in the range.
+        if whole:
+            for key, n in st["heat"].items():
+                wd, h = map(int, key.split("-"))
+                heat[wd][h] += n
+            for m, r in st["models"].items():
+                acc = models.setdefault(m, [0] * 5)
+                for i, n in enumerate(r):
+                    acc[i] += n
+            for t, n in st["tools"].items():
+                tools[t] = tools.get(t, 0) + n
+            prompt_chars += st["promptChars"]
+            active_sec += st["activeSec"]
+        name = os.path.basename((s.get("cwd") or "").rstrip("/")) or s["project"]
+        pr = projects.setdefault(name, {"name": name, "cwd": s.get("cwd"), "sessions": 0, "prompts": 0, "tokens": 0, "output": 0})
+        pr["sessions"] += 1
+        pr["prompts"] += p[0]
+        pr["tokens"] += p[3] + p[4] + p[5] + p[6]
+        pr["output"] += p[4]
+        top.append({"id": s["id"], "title": s.get("title"), "cwd": s.get("cwd"), "prompts": p[0],
+                    "tokens": p[3] + p[4] + p[5] + p[6], "activeSec": st["activeSec"] if whole else None})
+    # Every day of the range, the quiet ones too.
+    start = since or (datetime.date.fromisoformat(first_day) if first_day else today)
+    span = [(start + datetime.timedelta(days=i)).isoformat() for i in range((today - start).days + 1)]
+    series = [dict(zip(["date", "prompts", "replies", "tools", "input", "output", "cacheRead", "cacheWrite"],
+                       [d] + daily.get(d, [0] * 7))) for d in span]
+    active_days = {datetime.date.fromisoformat(d) for d, r in daily.items() if r[0] or r[1]}
+    current, longest = streaks(active_days, today)
+    tokens_in = total[3] + total[5] + total[6]
+    busiest = max(series, key=lambda r: r["prompts"], default=None)
+    hours = [sum(heat[wd][h] for wd in range(7)) for h in range(24)]
+    weekdays = [sum(row) for row in heat]
+    return {
+        "days": days, "since": since.isoformat() if since else first_day, "until": today.isoformat(),
+        "totals": {
+            "sessions": sessions, "prompts": total[0], "replies": total[1], "tools": total[2],
+            "input": total[3], "output": total[4], "cacheRead": total[5], "cacheWrite": total[6],
+            "tokens": total[3] + total[4] + total[5] + total[6], "activeHours": round(active_sec / 3600, 1),
+            "activeDays": len(active_days), "promptChars": prompt_chars,
+        },
+        "insights": {
+            "busiestDay": busiest if busiest and busiest["prompts"] else None,
+            "peakHour": max(range(24), key=lambda h: hours[h]) if any(hours) else None,
+            "peakWeekday": max(range(7), key=lambda w: weekdays[w]) if any(weekdays) else None,
+            "streak": current, "longestStreak": longest,
+            "promptsPerSession": round(total[0] / sessions, 1) if sessions else 0,
+            "promptsPerActiveDay": round(total[0] / len(active_days), 1) if active_days else 0,
+            "cacheHitRate": round(total[5] / tokens_in, 3) if tokens_in else None,
+            "outputPerReply": round(total[4] / total[1]) if total[1] else 0,
+            "avgPromptChars": round(prompt_chars / total[0]) if total[0] else 0,
+        },
+        "daily": series,
+        "heat": heat,
+        "projects": sorted(projects.values(), key=lambda p: -p["prompts"])[:10],
+        "models": sorted(({"model": m, "replies": r[0], "input": r[1], "output": r[2], "cacheRead": r[3],
+                           "cacheWrite": r[4], "tokens": sum(r[1:])} for m, r in models.items()),
+                         key=lambda m: -m["tokens"]),
+        "tools": sorted(({"name": t, "count": n} for t, n in tools.items()), key=lambda t: -t["count"])[:12],
+        "topSessions": sorted(top, key=lambda t: -t["tokens"])[:8],
+    }
 
 
 def checked(path):
@@ -188,7 +384,7 @@ def checked(path):
 def detail(path, limit=300):
     path = checked(path)
     sid = os.path.basename(path)[:-len(".jsonl")]
-    info = summarize(path)
+    info, _ = summarize(path)
     messages, tools = [], {}
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -247,6 +443,8 @@ def main(argv):
         result = list_sessions()
     elif cmd == "detail" and len(argv) == 3:
         result = detail(argv[2])
+    elif cmd == "stats" and len(argv) <= 3:
+        result = stats(int(argv[2]) if len(argv) == 3 else 30)
     elif cmd == "trash" and len(argv) == 3:
         result = trash(argv[2])
     else:
