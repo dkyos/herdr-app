@@ -62,7 +62,8 @@ export default class ClaudeSessions extends View {
     this.confirming = null;
     this.busy = false;
     this.view = props()?.view === "insights" ? "insights" : "sessions";
-    this.range = 30;
+    this.range = Number.isInteger(props()?.range) ? props().range : 30;
+    this.grain = props()?.grain ?? "daily";
     this.stats = null;
     this.statsError = null;
     this.input = InputState.new({ placeholder: "Search sessions: title, prompt, folder, branch, id…" });
@@ -114,6 +115,11 @@ export default class ClaudeSessions extends View {
     this.range = days;
     this.stats = null;
     this.loadStats(cx);
+    cx.notify();
+  }
+
+  setGrain(grain, cx) {
+    this.grain = grain;
     cx.notify();
   }
 

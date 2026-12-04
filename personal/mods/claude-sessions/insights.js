@@ -37,10 +37,12 @@ function tile(t, label, value, sub) {
     .child(div().text_size(11).text_color(t.muted).truncate().child(sub ?? ""));
 }
 
-// Vertical bars, one per day, anchored to the baseline. Each column is the hover target.
-function bars(t, id, rows, value, tip, height = 120) {
+// Vertical bars anchored to the baseline. Each column is the hover target. `label(r)` names a
+// bar on the axis: every bar when there are few, else the first, middle and last.
+function bars(t, id, rows, value, tip, label = (r) => md(r.date), height = 120) {
   const max = Math.max(1, ...rows.map(value));
   const many = rows.length > 45;
+  const few = rows.length <= 24;
   return v_flex().gap(4)
     .child(h_flex().gap(6).items_start()
       .child(v_flex().w(40).flex_none().h(height).justify_between().text_size(10).text_color(t.dim).items_end()
@@ -50,14 +52,62 @@ function bars(t, id, rows, value, tip, height = 120) {
         .children(rows.map((r, i) => {
           const v = value(r);
           const h = v > 0 ? Math.max(2, (v / max) * height) : 0;
-          return v_flex().id(`${id}-${i}`).flex_1().min_w(1).h_full().justify_end().tooltip(tip(r))
+          return v_flex().id(`${id}-${i}`).flex_1().min_w(1).max_w(72).h_full().justify_end().tooltip(tip(r))
             .hover((s) => s.bg(t.hover))
             .child(div().h(h).rounded_t(many ? 1 : 3).bg(t.accent));
         }))))
-    .child(h_flex().pl(46).justify_between().text_size(10).text_color(t.dim)
-      .child(rows.length ? md(rows[0].date) : "")
-      .when(rows.length > 2, (el) => el.child(md(rows[Math.floor(rows.length / 2)].date)))
-      .child(rows.length > 1 ? md(rows[rows.length - 1].date) : ""));
+    .child(few
+      ? h_flex().pl(46).gap(2).text_size(10).text_color(t.dim)
+        .children(rows.map((r) => div().flex_1().min_w(0).max_w(72).text_center().truncate().child(label(r))))
+      : h_flex().pl(46).justify_between().text_size(10).text_color(t.dim)
+        .child(rows.length ? label(rows[0]) : "")
+        .when(rows.length > 2, (el) => el.child(label(rows[Math.floor(rows.length / 2)])))
+        .child(rows.length > 1 ? label(rows[rows.length - 1]) : ""));
+}
+
+export const GRAINS = [["daily", "Daily"], ["hourly", "By hour"], ["weekday", "By weekday"], ["weekly", "Weekly"], ["monthly", "Monthly"]];
+
+// Prompt calls at one grain: the bars, and a line with the peak and the average.
+function promptCalls(self, t, s) {
+  const grain = self.grain ?? "daily";
+  const plural = (n, w) => `${full(n)} ${w}${n === 1 ? "" : "s"}`;
+  let rows, label, tip, unit;
+  if (grain === "hourly") {
+    rows = s.hourly.map((n, h) => ({ prompts: n, h }));
+    label = (r) => (r.h % 3 === 0 ? String(r.h) : "");
+    tip = (r) => `${hour(r.h)}–${hour((r.h + 1) % 24)}\n${plural(r.prompts, "prompt")}`;
+    unit = "hour";
+  } else if (grain === "weekday") {
+    rows = s.weekdays.map((n, wd) => ({ prompts: n, wd }));
+    label = (r) => WEEKDAYS[r.wd];
+    tip = (r) => `${WEEKDAY_NAMES[r.wd]}\n${plural(r.prompts, "prompt")}`;
+    unit = "weekday";
+  } else if (grain === "weekly" || grain === "monthly") {
+    rows = grain === "weekly" ? s.weekly : s.monthly;
+    label = (r) => (grain === "weekly" ? md(r.key) : r.key);
+    tip = (r) => `${grain === "weekly" ? `Week of ${r.key}` : r.key}${r.days < (grain === "weekly" ? 7 : 28) ? ` (${r.days} days in range)` : ""}\n`
+      + `${plural(r.prompts, "prompt")} · ${full(r.replies)} replies · ${full(r.tools)} tool calls\nActive ${r.active} of ${r.days} days`;
+    unit = grain === "weekly" ? "week" : "month";
+  } else {
+    rows = s.daily;
+    label = (r) => md(r.date);
+    tip = (r) => `${r.date} (${WEEKDAY_NAMES[(new Date(r.date + "T00:00:00").getDay() + 6) % 7]})\n${plural(r.prompts, "prompt")} · ${full(r.replies)} replies · ${full(r.tools)} tool calls`;
+    unit = "day";
+  }
+  const total = rows.reduce((a, r) => a + r.prompts, 0);
+  const peak = rows.reduce((a, r) => (r.prompts > (a?.prompts ?? -1) ? r : a), null);
+  const peakName = !peak ? "—" : grain === "hourly" ? hour(peak.h) : grain === "weekday" ? WEEKDAY_NAMES[peak.wd]
+    : grain === "daily" ? peak.date : grain === "weekly" ? `week of ${peak.key}` : peak.key;
+  const chip = (g, l) => h_flex().id(`grain-${g}`).h(22).px(9).items_center().rounded(11).text_size(11)
+    .cursor_pointer().bg(grain === g ? t.selected : t.raised).text_color(grain === g ? t.foreground : t.muted)
+    .hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => self.setGrain(g, cx)).child(l);
+  return v_flex().gap(10)
+    .child(h_flex().gap(6).flex_wrap().children(GRAINS.map(([g, l]) => chip(g, l))))
+    .child(h_flex().gap(16).text_size(12).text_color(t.muted)
+      .child(div().child(`Total ${plural(total, "prompt")}`))
+      .child(div().child(`Peak ${peakName}${peak ? ` (${full(peak.prompts)})` : ""}`))
+      .child(div().child(`Average ${rows.length ? (total / rows.length).toFixed(1) : 0} per ${unit}`)))
+    .child(bars(t, `calls-${grain}`, rows, (r) => r.prompts, tip, label));
 }
 
 // Weekday x hour: cell strength is how many prompts started then.
@@ -123,7 +173,6 @@ export function insightsView(self, t) {
   if (self.statsError) return v_flex().size_full().child(head).child(div().p(16).text_size(12).text_color(t.blocked).child(self.statsError));
   if (!s) return v_flex().size_full().child(head).child(div().p(16).text_size(12).text_color(t.dim).child("Reading sessions…"));
   const tot = s.totals, i = s.insights;
-  const tip = (r) => `${r.date}\n${r.prompts} prompts · ${full(r.replies)} replies · ${full(r.tools)} tool calls`;
   const tokTip = (r) => `${r.date}\nOutput ${full(r.output)}\nInput ${full(r.input)} · cache read ${full(r.cacheRead)} · cache write ${full(r.cacheWrite)}`;
   return v_flex().size_full().min_h(0)
     .child(head)
@@ -138,9 +187,9 @@ export function insightsView(self, t) {
         .child(tile(t, "All tokens", compact(tot.tokens), "input, output and cache"))
         .child(tile(t, "Cache hit rate", pct(i.cacheHitRate), `${compact(tot.cacheRead)} read from cache`)))
       .child(card(t, "Takeaways", takeaways(t, s)))
-      .child(card(t, "Prompts per day", bars(t, "prompts", s.daily, (r) => r.prompts, tip), "hover a day for details"))
+      .child(card(t, "Prompt calls", promptCalls(self, t, s), "hover a bar for details"))
       .child(card(t, "Output tokens per day", bars(t, "tokens", s.daily, (r) => r.output, tokTip), "input and cache in the tooltip"))
-      .child(card(t, "When you prompt", heatmap(t, s.heat), "local time · sessions started in range"))
+      .child(card(t, "When you prompt", heatmap(t, s.heat), "local time"))
       .child(h_flex().gap(14).items_start()
         .child(div().flex_1().min_w(0).child(card(t, "Projects", ranked(t, "proj", s.projects, (p) => p.name, (p) => p.prompts,
           (p) => `${p.prompts} prompts · ${compact(p.tokens)} tok`), "by prompts")))

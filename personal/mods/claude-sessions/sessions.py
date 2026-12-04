@@ -22,7 +22,7 @@ CLAUDE = os.path.join(HOME, ".claude")
 PROJECTS = os.path.join(CLAUDE, "projects")
 RUNNING = os.path.join(CLAUDE, "sessions")
 CACHE = os.path.join(HOME, ".cache", "herdr-claude-sessions", "index.json")
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 IDLE_GAP = 30 * 60  # seconds: a longer pause doesn't count as active time
 
 
@@ -57,9 +57,9 @@ def local(ts):
 
 def new_stats():
     # days: date -> [prompts, replies, tools, input, output, cache read, cache write]
-    # heat: "weekday-hour" -> prompts (weekday 0 = Monday, local time)
+    # hours: date -> prompts in each local hour [24]
     # models: model -> [replies, input, output, cache read, cache write]
-    return {"days": {}, "heat": {}, "models": {}, "tools": {}, "promptChars": 0, "activeSec": 0}
+    return {"days": {}, "hours": {}, "models": {}, "tools": {}, "promptChars": 0, "activeSec": 0}
 
 
 def bump(stats, day, i, n=1):
@@ -140,8 +140,7 @@ def scan(path, info, stats, main):
             stats["promptChars"] += len(text)
             if day:
                 bump(stats, day, 0)
-                key = "%d-%d" % (at.weekday(), at.hour)
-                stats["heat"][key] = stats["heat"].get(key, 0) + 1
+                stats["hours"].setdefault(day, [0] * 24)[at.hour] += 1
             if info["firstPrompt"] is None and text.strip():
                 info["firstPrompt"] = text.strip()[:300]
     if main:
@@ -217,11 +216,19 @@ def load_cache():
 
 
 def save_cache(files):
-    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-    tmp = CACHE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"version": CACHE_VERSION, "files": files}, f)
-    os.replace(tmp, CACHE)
+    """Best effort: runs may overlap (the list and the stats), so each writes its own temp file
+    and the last rename wins. A cache that can't be written only costs a re-read next time."""
+    tmp = "%s.%d.tmp" % (CACHE, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": CACHE_VERSION, "files": files}, f)
+        os.replace(tmp, CACHE)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def list_sessions():
@@ -309,13 +316,15 @@ def stats(days):
                 p[i] += n
                 total[i] += n
             first_day = min(first_day or d, d)
+        for d, hs in st["hours"].items():
+            if keep(d):
+                wd = datetime.date.fromisoformat(d).weekday()
+                for h, n in enumerate(hs):
+                    heat[wd][h] += n
         whole = since is None or (s.get("started") or "")[:10] >= since.isoformat()
-        # Hours, models, tools and prompt length aren't kept per day: whole sessions only,
+        # Models, tools and prompt length aren't kept per day: whole sessions only,
         # those that started in the range.
         if whole:
-            for key, n in st["heat"].items():
-                wd, h = map(int, key.split("-"))
-                heat[wd][h] += n
             for m, r in st["models"].items():
                 acc = models.setdefault(m, [0] * 5)
                 for i, n in enumerate(r):
@@ -337,6 +346,18 @@ def stats(days):
     span = [(start + datetime.timedelta(days=i)).isoformat() for i in range((today - start).days + 1)]
     series = [dict(zip(["date", "prompts", "replies", "tools", "input", "output", "cacheRead", "cacheWrite"],
                        [d] + daily.get(d, [0] * 7))) for d in span]
+    # Weeks start on Monday; a partial first or last week counts the days it has.
+    weekly, monthly = {}, {}
+    for r in series:
+        day = datetime.date.fromisoformat(r["date"])
+        for table, key in ((weekly, (day - datetime.timedelta(days=day.weekday())).isoformat()), (monthly, r["date"][:7])):
+            acc = table.setdefault(key, {"key": key, "prompts": 0, "replies": 0, "tools": 0, "output": 0, "days": 0, "active": 0})
+            acc["prompts"] += r["prompts"]
+            acc["replies"] += r["replies"]
+            acc["tools"] += r["tools"]
+            acc["output"] += r["output"]
+            acc["days"] += 1
+            acc["active"] += 1 if r["prompts"] or r["replies"] else 0
     active_days = {datetime.date.fromisoformat(d) for d, r in daily.items() if r[0] or r[1]}
     current, longest = streaks(active_days, today)
     tokens_in = total[3] + total[5] + total[6]
@@ -364,6 +385,10 @@ def stats(days):
         },
         "daily": series,
         "heat": heat,
+        "hourly": [sum(heat[wd][h] for wd in range(7)) for h in range(24)],
+        "weekdays": [sum(row) for row in heat],
+        "weekly": list(weekly.values()),
+        "monthly": list(monthly.values()),
         "projects": sorted(projects.values(), key=lambda p: -p["prompts"])[:10],
         "models": sorted(({"model": m, "replies": r[0], "input": r[1], "output": r[2], "cacheRead": r[3],
                            "cacheWrite": r[4], "tokens": sum(r[1:])} for m, r in models.items()),
