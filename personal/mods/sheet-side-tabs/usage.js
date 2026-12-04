@@ -117,7 +117,8 @@ export class UsageMeter {
       .when(Boolean(this.reading?.at), el => el.child(div().font_normal().text_size(11).child(ago(this.reading.at))));
     const body = rows.length ? rows.map(w => this.row(t, w))
       : [div().text_size(11.5).line_height("16px").text_color(t.dim)
-        .child(this.reading ? "No limit is reported right now." : "Shows after Claude Code's next reply.")];
+        .child(this.reading ? "No limit is reported right now."
+          : "No reading yet. Run personal/install.sh from the herdr-app fork, then send Claude Code a message.")];
     return v_flex().flex_none().gap(8).mx(8).px(8).pt(10).pb(10).border_t(1).border_color(t.border)
       .child(head).children(body);
   }

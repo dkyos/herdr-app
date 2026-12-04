@@ -9,28 +9,15 @@ Not part of the app build. These are copied into the Herdr app home by hand.
 ## Install
 
 ```sh
-cp -R personal/mods/claude-sessions ~/.config/herdr-app/mods/
-cp -R personal/mods/sheet-side-tabs ~/.config/herdr-app/mods/
-cp personal/layouts/main-tabs.json ~/.config/herdr-app/layouts/
-herdr-app check ~/.config/herdr-app/mods/sheet-side-tabs
-herdr-app do layout.switch '{"name":"main-tabs"}'
+sh personal/install.sh
 ```
+
+It copies the layout and both mods into `~/.config/herdr-app`, switches Herdr to `main-tabs`, and sets up the Claude usage reading (below). Run it again after pulling to update the copies.
 
 `ctrl-shift-l` switches between layouts. After editing the copy in `~/.config/herdr-app`, copy it back here and commit.
 
 ## Claude usage in the sidebar
 
-Claude Code gives its plan limits (`rate_limits`) only to its status line, after a reply, and only to subscribers. Add this after `input=$(cat)` in the status line script (`~/.claude/statusline-command.sh` here) to keep the latest reading in `~/.cache/claude-usage/usage.json`, which the sidebar reads every 20 seconds:
-
-```sh
-usage_dir="$HOME/.cache/claude-usage"
-if echo "$input" | jq -e '.rate_limits | type == "object"' >/dev/null 2>&1; then
-  mkdir -p "$usage_dir" &&
-    echo "$input" | jq -c '{rate_limits, model: .model.display_name, session_id, at: (now | floor)}' \
-      > "$usage_dir/usage.$$.tmp" 2>/dev/null &&
-    mv -f "$usage_dir/usage.$$.tmp" "$usage_dir/usage.json"
-  rm -f "$usage_dir/usage.$$.tmp"
-fi
-```
+Claude Code gives its plan limits (`rate_limits`) only to its status line, after a reply, and only with a subscription login (not an API key). `install.sh` makes `~/.claude/herdr-usage-statusline.sh` (from `claude/usage-statusline.sh`) the status line: it keeps the latest reading in `~/.cache/claude-usage/usage.json`, which the sidebar reads every 20 seconds, then runs the status line you had before (its command is kept in `~/.cache/claude-usage/next-command`; the old settings in `~/.claude/settings.json.before-herdr-usage`). It uses `jq` when there is one, else the system `python3`. A status line script that already writes `~/.cache/claude-usage/usage.json` is left alone.
 
 The limits are shares of each window (0-100%), not token counts. A window whose reset time has passed shows as reset until the next reply.
