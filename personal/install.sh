@@ -22,6 +22,7 @@ echo "Copied the layout and mods to $app"
 # The Claude usage reading: Claude Code gives rate_limits only to its status line.
 mkdir -p "$claude" "$HOME/.cache/claude-usage"
 cp "$here/claude/usage-statusline.sh" "$claude/herdr-usage-statusline.sh"
+cp "$here/claude/usage-history.sh" "$claude/herdr-usage-history.sh"
 chmod +x "$claude/herdr-usage-statusline.sh"
 /usr/bin/python3 -I - "$claude/settings.json" "$HOME/.cache/claude-usage/next-command" <<'PY'
 import json, os, sys

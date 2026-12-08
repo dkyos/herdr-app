@@ -22,6 +22,7 @@ else:
     sys.exit(1)' > "$tmp" 2>/dev/null && mv -f "$tmp" "$dir/usage.json"
 fi
 rm -f "$tmp"
+[ -f "$HOME/.claude/herdr-usage-history.sh" ] && sh "$HOME/.claude/herdr-usage-history.sh"
 next=$(cat "$dir/next-command" 2>/dev/null)
 if [ -n "$next" ]; then
   printf '%s' "$input" | sh -c "$next"
