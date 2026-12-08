@@ -1,9 +1,11 @@
 """Claude Code's local sessions, for the claude-sessions mod.
 
-  sessions.py list            every session, newest first (JSON array)
-  sessions.py detail <file>   one session's facts and its conversation (JSON)
-  sessions.py trash <file>    move a session (and its folder) to the Trash
-  sessions.py stats [days]    activity over the last <days> days (0: all), JSON
+  sessions.py list                  every session, newest first (JSON array)
+  sessions.py detail <file> [query] one session's facts and conversation (only matches with query)
+  sessions.py search <query>        sessions whose prompts or replies contain the query
+  sessions.py trash <file>...       move sessions (and their folders) to the Trash
+  sessions.py stats [days]          activity over the last <days> days (0: all), JSON
+  sessions.py usage                 plan limits: last reading, history, when each runs out
 
 Sessions are ~/.claude/projects/<project>/<id>.jsonl. Running ones are listed in
 ~/.claude/sessions/<pid>.json. Summaries are cached by file size and mtime.
@@ -15,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 
@@ -23,12 +26,37 @@ CLAUDE = os.path.join(HOME, ".claude")
 PROJECTS = os.path.join(CLAUDE, "projects")
 RUNNING = os.path.join(CLAUDE, "sessions")
 CACHE = os.path.join(HOME, ".cache", "herdr-claude-sessions", "index.json")
-CACHE_VERSION = 5
+CACHE_VERSION = 12
 # User records that aren't the person's prompt: what Claude Code itself sends (a finished
 # background task) or a shell command typed with `!` and its output.
 NOT_PROMPT = ("<task-notification>", "<bash-input>", "<bash-stdout>", "<bash-stderr>", "<local-command-stdout>")
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>\s*", re.S)
 IDLE_GAP = 30 * 60  # seconds: a longer pause doesn't count as active time
+USAGE = os.path.join(HOME, ".cache", "claude-usage")
+INTERRUPTED = "[Request interrupted by user"
+EDITING = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+# What `git commit` prints when it made a commit: "[branch sha] subject". Read from the tool's
+# output, so only commits that happened count, with their real subject.
+COMMITTED = re.compile(r"^\[([^\]\s]+)(?: \(root-commit\))? ([0-9a-f]{7,40})\] (.+)$", re.M)
+# `git commit` run as a command (at the start, or after &&, ;, || or a new line), and its
+# message: -m "..." / -m '...' / -m "$(cat <<'EOF' ...)" / -F - <<'EOF'. Used when the output
+# was cut (| tail) and has no "[branch sha]" line.
+COMMIT = re.compile(r"(?:^|&&|\|\||;|\n)\s*git\s+(?:-C\s+\S+\s+)?commit\b(?!-)")
+COMMIT_MESSAGE = re.compile(r"""-m\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)')|<<-?\s*['"]?\w+['"]?\n(.*?)\n""", re.S)
+HEREDOC = re.compile(r"""\s*\$\(cat\s*<<-?\s*['"]?\w+['"]?\n(.*)""", re.S)
+
+
+def commit_message(command):
+    """The subject of the commit a command makes, or None when it makes none."""
+    at = COMMIT.search(command)
+    if not at:
+        return None
+    m = COMMIT_MESSAGE.search(command, at.end())
+    if not m or re.search(r"&&|\|\||;|\n", command[at.end():m.start()]):
+        return "git commit"
+    text = m.group(1) or m.group(2) or m.group(3) or ""
+    inner = HEREDOC.match(text)
+    return (inner.group(1) if inner else text).strip().split("\n")[0][:120] or "git commit"
 
 
 def text_of(content):
@@ -88,6 +116,7 @@ def bump(stats, day, i, n=1):
 def scan(path, info, stats, main):
     """One pass over a session file. `info` is filled only for the main file."""
     models, seen, last = set(), set(), None
+    edits, ending = {}, None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
@@ -119,6 +148,9 @@ def scan(path, info, stats, main):
                 last = at
             msg = d.get("message") or {}
             content = msg.get("content")
+            if main and not d.get("isSidechain"):
+                work(d, kind, content, info, edits)
+                ending = end_state(d, kind, content, ending)
             if kind == "assistant":
                 # One reply is often several records sharing the message id and its usage.
                 mid = msg.get("id") or d.get("requestId") or d.get("uuid")
@@ -166,6 +198,76 @@ def scan(path, info, stats, main):
                 info["firstPrompt"] = text.strip()[:300]
     if main:
         info["models"] = sorted(m for m in models if not m.startswith("<"))
+        info["edits"] = sorted(edits, key=lambda p: -edits[p])[:200]
+        info["editCount"] = len(edits)
+        info["ending"] = ending or "empty"
+        info.pop("pendingCommits", None)
+
+
+def work(d, kind, content, info, edits):
+    """What the session did: files it changed, commits it made, tools that failed, turns
+    the person stopped and context compactions."""
+    if kind == "user":
+        if d.get("isCompactSummary"):
+            info["compacts"] += 1
+        if isinstance(content, list):
+            for b in content:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_result" and b.get("is_error"):
+                    info["errors"] += 1
+                    info["pendingCommits"].pop(b.get("tool_use_id"), None)
+                elif b.get("type") == "tool_result" and b.get("tool_use_id") in info["pendingCommits"]:
+                    planned = info["pendingCommits"].pop(b["tool_use_id"])
+                    out, _ = text_of(b.get("content"))
+                    made = list(COMMITTED.finditer(out or ""))
+                    if "nothing to commit" in (out or "") or "no changes added" in (out or ""):
+                        continue
+                    for m in made or [None]:
+                        if len(info["commits"]) < 100:
+                            info["commits"].append({"message": m.group(3).strip()[:120] if m else planned,
+                                                    "sha": m.group(2)[:7] if m else None, "at": d.get("timestamp")})
+                if b.get("type") == "text" and INTERRUPTED in (b.get("text") or ""):
+                    info["interrupts"] += 1
+        elif isinstance(content, str) and INTERRUPTED in content:
+            info["interrupts"] += 1
+        return
+    if not isinstance(content, list):
+        return
+    for b in content:
+        if not isinstance(b, dict) or b.get("type") != "tool_use":
+            continue
+        args = b.get("input") or {}
+        if b.get("name") in EDITING:
+            p = args.get("file_path") or args.get("notebook_path")
+            if p:
+                edits[p] = edits.get(p, 0) + 1
+        elif b.get("name") == "Bash" and b.get("id"):
+            planned = commit_message(args.get("command") or "")
+            if planned:
+                info["pendingCommits"][b["id"]] = planned
+
+
+def end_state(d, kind, content, ending):
+    """How the conversation stands at its last record: done (Claude answered), interrupted,
+    error (an API error ended the turn), working (it stopped while calling tools) or
+    unanswered (a prompt or tool result got no reply)."""
+    if d.get("isMeta") or d.get("isCompactSummary"):
+        return ending
+    if kind == "assistant":
+        if d.get("isApiErrorMessage"):
+            return "error"
+        uses = isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content)
+        return "working" if uses else "done"
+    text, _ = text_of(content)
+    if INTERRUPTED in (text or "") or (isinstance(content, str) and INTERRUPTED in content):
+        return "interrupted"
+    if is_tool_result(content):
+        return "working"
+    # A local slash command (/exit, /model) and what it printed: no reply is expected.
+    if not is_prompt(d, text) or text.lstrip().startswith(("<command-name>", "<command-message>")):
+        return ending
+    return "unanswered"
 
 
 def subagent_files(path):
@@ -177,7 +279,8 @@ def summarize(path):
         "title": None, "customTitle": None, "aiTitle": None, "summary": None,
         "firstPrompt": None, "lastPrompt": None, "cwd": None, "branch": None,
         "version": None, "started": None, "ended": None, "user": 0, "assistant": 0,
-        "models": [],
+        "models": [], "edits": [], "editCount": 0, "commits": [], "pendingCommits": {}, "errors": 0, "interrupts": 0,
+        "compacts": 0, "ending": "empty",
     }
     stats = new_stats()
     scan(path, info, stats, True)
@@ -221,8 +324,35 @@ def running():
         except (OSError, ValueError, TypeError):
             continue
         if d.get("sessionId"):
-            live[d["sessionId"]] = {"pid": pid, "status": d.get("status"), "name": d.get("name")}
+            live[d["sessionId"]] = {"pid": pid, "status": d.get("status"), "name": d.get("name"),
+                                    "terminal": terminal_of(pid)}
     return live
+
+
+def terminal_of(pid):
+    """The herdr-core terminal a process runs in: its HC_TERMINAL_ID. Only that variable is
+    read out of the process environment; nothing else is kept or printed."""
+    try:
+        out = subprocess.run(["/bin/ps", "-E", "-ww", "-p", str(pid), "-o", "command="],
+                             capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"(?:^|\s)HC_TERMINAL_ID=(\S+)", out)
+    return m.group(1) if m else None
+
+
+def disk_size(path, size):
+    """The session file and its folder (sub-agents, tool output) together."""
+    folder = path[:-len(".jsonl")]
+    total = size
+    if os.path.isdir(folder):
+        for root, _, names in os.walk(folder):
+            for n in names:
+                try:
+                    total += os.path.getsize(os.path.join(root, n))
+                except OSError:
+                    pass
+    return total
 
 
 def load_cache():
@@ -253,7 +383,9 @@ def save_cache(files):
 
 
 def list_sessions():
-    return [s for s, _ in index()]
+    # The lists stay with the detail: the list needs only their counts.
+    return [{k: v for k, v in s.items() if k not in ("edits", "commits")} | {"commitCount": len(s.get("commits") or [])}
+            for s, _ in index()]
 
 
 def index():
@@ -290,7 +422,11 @@ def index():
             # A session with no conversation yet (opened and left) has nothing to show.
             if not info["user"] and not info["assistant"] and sid not in live:
                 continue
-            out.append((dict(info, id=sid, project=project, path=path, size=st.st_size,
+            disk = hit.get("disk") if hit and hit.get("key") == key else None
+            if disk is None:
+                disk = disk_size(path, st.st_size)
+            fresh[path]["disk"] = disk
+            out.append((dict(info, id=sid, project=project, path=path, size=st.st_size, disk=disk,
                              mtime=int(st.st_mtime * 1000), live=live.get(sid),
                              folder=os.path.isdir(path[:-len(".jsonl")])), stats))
     save_cache(fresh)
@@ -324,7 +460,21 @@ def stats(days):
     total = [0] * 7
     sessions, prompt_chars, active_sec, top = 0, 0, 0, []
     first_day = None
-    for s, st in index():
+    # The same span just before, for "vs previous": prompts, replies, tools, tokens, sessions, days.
+    before = (since - datetime.timedelta(days=days)).isoformat() if since else None
+    prev = [0] * 7
+    prev_sessions, prev_days = 0, set()
+    for s, st in (entries := index()):
+        if before:
+            older = {d: r for d, r in st["days"].items() if before <= d < since.isoformat()}
+            if older:
+                prev_sessions += 1
+            for d, r in older.items():
+                if r[0] or r[1]:
+                    prev_days.add(d)
+                for i, n in enumerate(r):
+                    prev[i] += n
+    for s, st in entries:
         rows = {d: r for d, r in st["days"].items() if keep(d)}
         if not rows:
             continue
@@ -404,6 +554,11 @@ def stats(days):
             "outputPerReply": round(total[4] / total[1]) if total[1] else 0,
             "avgPromptChars": round(prompt_chars / total[0]) if total[0] else 0,
         },
+        "previous": None if not before else {
+            "since": before, "sessions": prev_sessions, "prompts": prev[0], "replies": prev[1], "tools": prev[2],
+            "output": prev[4], "tokens": prev[3] + prev[4] + prev[5] + prev[6], "activeDays": len(prev_days),
+        },
+        "work": work_totals([s for s, st in entries if any(keep(d) for d in st["days"])]),
         "daily": series,
         "heat": heat,
         "hourly": [sum(heat[wd][h] for wd in range(7)) for h in range(24)],
@@ -419,6 +574,68 @@ def stats(days):
     }
 
 
+def work_totals(sessions):
+    """What the sessions in range did and how they went."""
+    endings = {}
+    for s in sessions:
+        e = s.get("ending") or "empty"
+        if not s.get("live"):
+            endings[e] = endings.get(e, 0) + 1
+    return {
+        "filesEdited": sum(s.get("editCount") or 0 for s in sessions),
+        "commits": sum(len(s.get("commits") or []) for s in sessions),
+        "errors": sum(s.get("errors") or 0 for s in sessions),
+        "interrupts": sum(s.get("interrupts") or 0 for s in sessions),
+        "compacts": sum(s.get("compacts") or 0 for s in sessions),
+        "sessionsWithErrors": sum(1 for s in sessions if s.get("errors")),
+        "endings": endings,
+    }
+
+
+def search(query, limit=200):
+    """Sessions whose prompts or replies contain `query` (case ignored), with snippets."""
+    q = query.strip().lower()
+    if len(q) < 2:
+        return []
+    out = []
+    for s, _ in index():
+        hits, snippets = 0, []
+        try:
+            f = open(s["path"], encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with f:
+            for line in f:
+                if q not in line.lower():  # cheap: most lines never parse
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                kind = d.get("type")
+                if kind not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta"):
+                    continue
+                content = (d.get("message") or {}).get("content")
+                if kind == "user" and is_tool_result(content):
+                    continue
+                text, _ = text_of(content)
+                text = clean(text) if kind == "user" else text
+                low = text.lower()
+                at = low.find(q)
+                if at < 0:
+                    continue
+                hits += low.count(q)
+                if len(snippets) < 3:
+                    a, b = max(0, at - 60), min(len(text), at + len(q) + 80)
+                    snippets.append({"role": kind, "at": d.get("timestamp"),
+                                     "text": ("…" if a else "") + re.sub(r"\s+", " ", text[a:b]) + ("…" if b < len(text) else "")})
+        if hits:
+            out.append({"id": s["id"], "hits": hits, "snippets": snippets})
+        if len(out) >= limit:
+            break
+    return out
+
+
 def checked(path):
     real = os.path.realpath(path)
     if not (real.startswith(os.path.realpath(PROJECTS) + os.sep) and real.endswith(".jsonl")
@@ -427,8 +644,9 @@ def checked(path):
     return real
 
 
-def detail(path, limit=300):
+def detail(path, limit=300, query=None):
     path = checked(path)
+    q = (query or "").strip().lower()
     sid = os.path.basename(path)[:-len(".jsonl")]
     info, _ = summarize(path)
     messages, tools = [], {}
@@ -469,10 +687,84 @@ def detail(path, limit=300):
                 continue
             messages.append({"role": role, "text": text, "tools": used, "at": d.get("timestamp")})
     st = os.stat(path)
+    if q:
+        # Only the messages that mention the search, all of them.
+        messages = [m for m in messages if q in m["text"].lower()]
+        limit = len(messages) or 1
     total = len(messages)
     return dict(info, id=sid, path=path, size=st.st_size, mtime=int(st.st_mtime * 1000),
                 live=running().get(sid), tools=sorted(tools.items(), key=lambda kv: -kv[1]),
                 total=total, messages=messages[-limit:])
+
+
+def trash_many(paths):
+    """Each session to the Trash; the ones that can't go (open, gone) say why."""
+    done, skipped = [], []
+    for p in paths:
+        try:
+            done.append(trash(p)["trashed"])
+        except SystemExit as e:
+            skipped.append({"path": p, "error": json.loads(str(e)).get("error") if str(e).startswith("{") else str(e)})
+        except OSError as e:
+            skipped.append({"path": p, "error": str(e)})
+    return {"trashed": done, "skipped": skipped}
+
+
+def usage():
+    """Claude Code's plan limits as the status line last saw them, their history, and when
+    each window runs out at the pace since it opened (and over the last day)."""
+    try:
+        with open(os.path.join(USAGE, "usage.json"), encoding="utf-8") as f:
+            now_reading = json.load(f)
+    except (OSError, ValueError):
+        return {"reading": None, "windows": [], "history": []}
+    history = []
+    try:
+        with open(os.path.join(USAGE, "history.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    history.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    now = time.time()
+    windows = []
+    for key, short, length in (("five_hour", "h5", 5 * 3600), ("seven_day", "d7", 7 * 86400)):
+        w = (now_reading.get("rate_limits") or {}).get(key) or {}
+        used, resets = w.get("used_percentage"), w.get("resets_at")
+        if not isinstance(used, (int, float)) or not isinstance(resets, (int, float)):
+            continue
+        if resets <= now:
+            windows.append({"key": key, "used": 0, "resetsAt": resets, "reset": True})
+            continue
+        opened = resets - length
+        elapsed = max(60, (now_reading.get("at") or now) - opened)
+        pace = used / elapsed  # % per second since the window opened
+        points = [(h["at"], h[short]) for h in history if h.get(short + "r") == resets and isinstance(h.get(short), (int, float))]
+        recent = None
+        day_ago = [p for p in points if p[0] >= now - 86400]
+        # Only once the readings span an hour: a few minutes' jump says nothing about pace.
+        if len(day_ago) >= 2 and day_ago[-1][0] - day_ago[0][0] >= 3600:
+            recent = (day_ago[-1][1] - day_ago[0][1]) / (day_ago[-1][0] - day_ago[0][0])
+        def runs_out(rate):
+            if not rate or rate <= 0:
+                return None
+            t = (now_reading.get("at") or now) + (100 - used) / rate
+            return t if t < resets else None
+        windows.append({"key": key, "used": used, "resetsAt": resets, "opened": opened, "reset": False,
+                        "pacePerHour": round(pace * 3600, 2), "runsOut": runs_out(pace),
+                        "recentPerHour": round(recent * 3600, 2) if recent is not None else None,
+                        "runsOutRecent": runs_out(recent),
+                        "points": [{"at": a, "used": u} for a, u in points][-500:]})
+    # Each finished 5-hour window's highest reading, newest last: how close the limits came.
+    peaks = {}
+    for h in history:
+        if isinstance(h.get("h5"), (int, float)) and h.get("h5r"):
+            peaks[h["h5r"]] = max(peaks.get(h["h5r"], 0), h["h5"])
+    return {"reading": now_reading.get("at"), "windows": windows,
+            "fiveHourPeaks": [{"resetsAt": k, "peak": v} for k, v in sorted(peaks.items())][-30:],
+            "recorded": len(history)}
 
 
 def trash(path):
@@ -495,12 +787,16 @@ def main(argv):
     cmd = argv[1]
     if cmd == "list":
         result = list_sessions()
-    elif cmd == "detail" and len(argv) == 3:
-        result = detail(argv[2])
+    elif cmd == "detail" and len(argv) in (3, 4):
+        result = detail(argv[2], query=argv[3] if len(argv) == 4 else None)
+    elif cmd == "search" and len(argv) == 3:
+        result = search(argv[2])
+    elif cmd == "usage" and len(argv) == 2:
+        result = usage()
     elif cmd == "stats" and len(argv) <= 3:
         result = stats(int(argv[2]) if len(argv) == 3 else 30)
-    elif cmd == "trash" and len(argv) == 3:
-        result = trash(argv[2])
+    elif cmd == "trash" and len(argv) >= 3:
+        result = trash_many(argv[2:])
     else:
         raise SystemExit(__doc__)
     json.dump(result, sys.stdout, ensure_ascii=False)

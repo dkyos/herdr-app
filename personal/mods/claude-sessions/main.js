@@ -1,12 +1,15 @@
 // Claude Code's local sessions in one place: every session under ~/.claude/projects,
-// newest first, searchable. Select one to read its facts and conversation; resume it in
-// a new tab, copy its id or resume command, show its file in Finder, or move it to the
-// Trash. `sessions.py` (next to this file) reads the files; open sessions can't be deleted.
-// Insights (insights.js) shows activity across them: prompts, tokens, tools, hours, projects.
+// searchable by title, folder or (Enter) everything said in them. Filter to the open ones or
+// to those that stopped mid-task; sort by recency, size or prompts; group by project; pin
+// and annotate. A session shows what it did (files changed, commits, errors) and its
+// conversation; an open one jumps to its tab, a closed one resumes in a new tab. Cleanup
+// picks several (or everything older than 30 days) for the Trash; open ones never go.
+// `sessions.py` (next to this file) reads the files. Insights (insights.js) shows activity,
+// the change from the span before, and the plan limits' pace.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { exec, appHome, props, run, theme, notify, checking, window, tr } from "herdr";
+import { exec, appHome, props, run, theme, notify, checking, window, panes, tr } from "herdr";
 import { insightsView } from "./insights.js";
 
 const PY = "/usr/bin/python3";
@@ -50,6 +53,16 @@ const replies = (n) => (n === 1 ? tr("1 reply") : tr("{n} replies", { n: String(
 // Claude Code's own status word, shown in the current language.
 const statusLabel = (st) => tr(st ?? "running");
 const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+// How a closed session ended; all but "done" and "empty" are worth picking up again.
+const UNFINISHED = new Set(["unanswered", "interrupted", "error", "working"]);
+const ENDINGS = {
+  done: "Finished", unanswered: "Ended without a reply", interrupted: "Interrupted",
+  error: "Ended on an error", working: "Stopped mid-task", empty: "No conversation",
+};
+const unfinished = (s) => !s.live && UNFINISHED.has(s.ending);
+const META = "claude-sessions.meta"; // { id: { pin, note } }, kept here, never in the session files
+const DAY = 86400000;
+const SORTS = [["recent", "Recent"], ["size", "Size"], ["prompts", "Prompts"]];
 
 export default class ClaudeSessions extends View {
   init(_props, cx) {
@@ -57,7 +70,17 @@ export default class ClaudeSessions extends View {
     this.loading = true;
     this.error = null;
     this.filter = "";
-    this.liveOnly = false;
+    this.mode = props()?.mode ?? "all"; // all | open | unfinished | pinned
+    this.sort = "recent";
+    this.grouped = localStorage.getItem("claude-sessions.grouped") === "1";
+    try { this.meta = JSON.parse(localStorage.getItem(META) ?? "{}"); } catch { this.meta = {}; }
+    this.cleaning = false;
+    this.picked = new Set();
+    this.confirmingMany = false;
+    this.content = null; // full-text search: { query, hits: { id: { hits, snippets } } }
+    this.searching = false;
+    this.matchesOnly = true;
+    this.usage = null;
     this.selected = props()?.select ?? null;
     this.detail = null; // the selected session's detail, once read
     this.detailFor = null;
@@ -71,7 +94,15 @@ export default class ClaudeSessions extends View {
     this.stats = null;
     this.statsError = null;
     this.input = InputState.new({ placeholder: tr("Search sessions: title, prompt, folder, branch, id…") });
-    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); cx.notify(); });
+    this.input.on("change", (_e, cx) => {
+      this.filter = this.input.value();
+      if (this.content && this.content.query !== this.filter.trim()) this.content = null;
+      cx.notify();
+    });
+    // Enter searches everything said in every session, not just titles and folders.
+    this.input.on("submit", (_e, cx) => this.searchContent(cx));
+    this.noteInput = InputState.new({ placeholder: tr("A note for this session (only here)…") });
+    this.noteInput.on("change", (_e, cx) => this.setMeta(this.selected, { note: this.noteInput.value() }, cx));
     if (checking()) { this.loading = false; return; }
     this.refresh(cx);
     if (this.view === "insights") this.loadStats(cx);
@@ -105,13 +136,66 @@ export default class ClaudeSessions extends View {
     const range = this.range;
     cx.spawn(async (cx) => {
       try {
-        const s = await helper(["stats", String(range)], 300000);
+        const [s, u] = await Promise.all([helper(["stats", String(range)], 300000), helper(["usage"]).catch(() => null)]);
         if (this.range === range) { this.stats = s; this.statsError = null; }
+        this.usage = u;
       } catch (e) {
         this.statsError = String(e.message ?? e);
       }
       cx.notify();
     });
+  }
+
+  searchContent(cx) {
+    const query = this.filter.trim();
+    if (query.length < 2 || this.searching) return;
+    this.searching = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const found = await helper(["search", query], 120000);
+        if (this.filter.trim() === query) {
+          this.content = { query, hits: Object.fromEntries(found.map((f) => [f.id, f])) };
+          this.matchesOnly = true;
+          const first = this.visible()[0];
+          if (first) this.select(first.id, cx);
+        }
+      } catch (e) {
+        notify({ title: tr("Search failed"), body: String(e.message ?? e) });
+      }
+      this.searching = false;
+      cx.notify();
+    });
+  }
+
+  setMeta(id, change, cx) {
+    if (!id) return;
+    const next = { ...(this.meta[id] ?? {}), ...change };
+    if (!next.pin) delete next.pin;
+    if (!next.note) delete next.note;
+    if (Object.keys(next).length) this.meta[id] = next;
+    else delete this.meta[id];
+    localStorage.setItem(META, JSON.stringify(this.meta));
+    cx.notify();
+  }
+
+  setMode(mode, cx) {
+    this.mode = mode;
+    cx.notify();
+  }
+
+  showUnfinished(cx) {
+    this.view = "sessions";
+    this.mode = "unfinished";
+    const first = this.visible()[0];
+    if (first) this.select(first.id, cx);
+    cx.notify();
+  }
+
+  // The Herdr pane a live session runs in, matched by its terminal (HC_TERMINAL_ID).
+  paneOf(s) {
+    const term = s?.live?.terminal;
+    return term ? panes().find((p) => p.terminal === term || p.terminal?.endsWith(`/${term}`)) : null;
   }
 
   setRange(days, cx) {
@@ -136,7 +220,9 @@ export default class ClaudeSessions extends View {
   openSession(id, cx) {
     this.view = "sessions";
     this.filter = "";
-    this.liveOnly = false;
+    this.input.set_value("");
+    this.content = null;
+    this.mode = "all";
     this.select(id, cx);
   }
 
@@ -147,17 +233,22 @@ export default class ClaudeSessions extends View {
     const s = this.sessions.find((x) => x.id === id);
     if (s) this.load(s, cx);
     else { this.detail = null; this.detailFor = null; }
+    this.noteInput.set_value(this.meta[id]?.note ?? "");
     cx.notify();
   }
 
+  // With a full-text search on, only the messages that mention it (until "whole conversation").
   load(s, cx) {
+    const query = this.content?.hits[s.id] && this.matchesOnly ? this.content.query : null;
+    const key = `${s.id}\n${query ?? ""}`;
     this.detailFor = s.id;
+    this.detailKey = key;
     this.detailError = null;
-    if (this.detail?.id !== s.id) this.detail = null;
+    if (this.detail?.id !== s.id || this.detail?.query !== query) this.detail = null;
     cx.spawn(async (cx) => {
       try {
-        const d = await helper(["detail", s.path]);
-        if (this.detailFor === s.id) this.detail = d;
+        const d = await helper(query ? ["detail", s.path, query] : ["detail", s.path]);
+        if (this.detailKey === key) this.detail = { ...d, query };
       } catch (e) {
         if (this.detailFor === s.id) this.detailError = String(e.message ?? e);
       }
@@ -167,11 +258,55 @@ export default class ClaudeSessions extends View {
 
   visible() {
     const q = this.filter.trim().toLowerCase();
-    return this.sessions.filter((s) => {
-      if (this.liveOnly && !s.live) return false;
+    const hits = this.content?.hits ?? {};
+    const rows = this.sessions.filter((s) => {
+      if (this.mode === "open" && !s.live) return false;
+      if (this.mode === "unfinished" && !unfinished(s)) return false;
+      if (this.mode === "pinned" && !this.meta[s.id]?.pin) return false;
       if (!q) return true;
-      return [s.title, s.firstPrompt, s.lastPrompt, s.cwd, s.project, s.branch, s.id, s.live?.name]
+      return Boolean(hits[s.id]) || [s.title, s.firstPrompt, s.lastPrompt, s.cwd, s.project, s.branch, s.id, s.live?.name, this.meta[s.id]?.note]
         .some((v) => v && String(v).toLowerCase().includes(q));
+    });
+    const by = {
+      recent: (a, b) => b.mtime - a.mtime,
+      size: (a, b) => (b.disk ?? b.size) - (a.disk ?? a.size),
+      prompts: (a, b) => b.user - a.user,
+    }[this.sort];
+    // Pinned first, then the chosen order.
+    return rows.sort((a, b) => (this.meta[b.id]?.pin ? 1 : 0) - (this.meta[a.id]?.pin ? 1 : 0) || by(a, b));
+  }
+
+  pick(s, cx) {
+    if (s.live) return;
+    if (this.picked.has(s.id)) this.picked.delete(s.id);
+    else this.picked.add(s.id);
+    this.confirmingMany = false;
+    cx.notify();
+  }
+
+  trashPicked(cx) {
+    const chosen = this.sessions.filter((s) => this.picked.has(s.id) && !s.live);
+    if (!chosen.length) return;
+    this.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await helper(["trash", ...chosen.map((s) => s.path)]);
+        notify({ title: tr("{n} sessions moved to the Trash", { n: String(r.trashed.length) }),
+          body: r.skipped.length ? tr("{n} skipped: {why}", { n: String(r.skipped.length), why: r.skipped[0].error }) : "" });
+        const gone = new Set(chosen.map((s) => s.id));
+        this.sessions = this.sessions.filter((s) => !gone.has(s.id));
+        for (const id of gone) delete this.meta[id];
+        localStorage.setItem(META, JSON.stringify(this.meta));
+        this.picked.clear();
+        if (gone.has(this.selected)) this.select(this.visible()[0]?.id ?? null, cx);
+      } catch (e) {
+        notify({ title: tr("Couldn't delete the sessions"), body: String(e.message ?? e) });
+      }
+      this.busy = false;
+      this.confirmingMany = false;
+      this.refresh(cx, true);
+      cx.notify();
     });
   }
 
@@ -184,7 +319,8 @@ export default class ClaudeSessions extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await helper(["trash", s.path]);
+        const r = await helper(["trash", s.path]);
+        if (r.skipped.length) throw new Error(r.skipped[0].error);
         notify({ title: tr("Session moved to the Trash"), body: s.title ?? s.id });
         const list = this.visible();
         const at = list.findIndex((x) => x.id === s.id);
@@ -223,25 +359,79 @@ export default class ClaudeSessions extends View {
 
   row(t, s) {
     const on = s.id === this.selected;
+    const meta = this.meta[s.id] ?? {};
+    const hit = this.content?.hits[s.id];
+    const picked = this.picked.has(s.id);
+    const check = div().size(14).flex_none().rounded(4).border_1().border_color(s.live ? t.border : t.dim)
+      .when(picked, (el) => el.bg(t.accent).border_color(t.accent))
+      .when(Boolean(s.live), (el) => el.opacity(0.4).tooltip(tr("Open in Claude Code: can't be deleted")));
+    const right = this.sort === "size" ? bytes(s.disk ?? s.size) : this.sort === "prompts" ? prompts(s.user) : ago(s.mtime);
     return v_flex().id(`cs-row-${s.id}`).flex_none().px(10).py(7).gap(3).rounded(7).cursor_pointer()
-      .when(on, (el) => el.bg(t.selected))
-      .when(!on, (el) => el.hover((st) => st.bg(t.hover)))
-      .on_click((_e, cx) => this.select(s.id, cx))
+      .when(on && !this.cleaning, (el) => el.bg(t.selected))
+      .when(!on || this.cleaning, (el) => el.hover((st) => st.bg(t.hover)))
+      .on_click((_e, cx) => (this.cleaning ? this.pick(s, cx) : this.select(s.id, cx)))
       .child(h_flex().gap(7).items_center()
+        .when(this.cleaning, (el) => el.child(check))
         .child(this.status(t, s.live) ?? div().w(7).flex_none())
+        .when(Boolean(meta.pin), (el) => el.child(div().flex_none().text_size(11).text_color(t.accent).child("★")))
         .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(on ? t.foreground : t.muted)
           .child(s.title ?? tr("(untitled)")))
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(s.mtime))))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(right)))
       .child(h_flex().pl(14).gap(6).items_center().text_size(11).text_color(t.dim)
         .child(div().min_w(0).flex_shrink_1().truncate().child(base(s.cwd) || s.project))
         .when(Boolean(s.branch) && s.branch !== "HEAD", (el) => el.child(div().flex_none().max_w(110).truncate().child(`· ${s.branch}`)))
         .child(div().flex_1())
-        .child(div().flex_none().child(prompts(s.user))));
+        .when(unfinished(s), (el) => el.child(div().flex_none().text_color(t.working ?? t.accent).child(tr(ENDINGS[s.ending]))))
+        .when(!unfinished(s) && this.sort !== "prompts", (el) => el.child(div().flex_none().child(prompts(s.user)))))
+      .when(Boolean(hit), (el) => el.child(div().pl(14).text_size(11).text_color(t.muted).line_height("15px")
+        .child(`${tr("{n} matches", { n: String(hit.hits) })} · ${hit.snippets[0]?.text ?? ""}`)))
+      .when(Boolean(meta.note), (el) => el.child(div().pl(14).text_size(11).text_color(t.muted).truncate().child(`✎ ${meta.note}`)));
+  }
+
+  // Rows, or rows under a heading per project when grouped.
+  rows(t, list) {
+    if (!this.grouped) return list.map((s) => this.row(t, s));
+    const groups = new Map();
+    for (const s of list) {
+      const name = base(s.cwd) || s.project;
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(s);
+    }
+    return [...groups].flatMap(([name, items]) => [
+      h_flex().id(`cs-group-${name}`).flex_none().px(10).pt(8).pb(2).gap(6).text_size(11).text_color(t.dim)
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(name))
+        .child(div().flex_none().child(`${items.length} · ${bytes(items.reduce((a, s) => a + (s.disk ?? s.size), 0))}`)),
+      ...items.map((s) => this.row(t, s)),
+    ]);
+  }
+
+  // Cleanup: what's picked, quick picks, and the Trash with an inline confirm.
+  cleanupBar(t) {
+    const chosen = this.sessions.filter((s) => this.picked.has(s.id));
+    const size = chosen.reduce((a, s) => a + (s.disk ?? s.size), 0);
+    const old = (_e, cx) => {
+      for (const s of this.visible()) if (!s.live && Date.now() - s.mtime > 30 * DAY) this.picked.add(s.id);
+      cx.notify();
+    };
+    return v_flex().flex_none().p(10).gap(8).border_t_1().border_color(t.border)
+      .child(h_flex().gap(6).items_center().text_size(12)
+        .child(div().flex_1().text_color(t.muted).child(tr("{n} picked · {size}", { n: String(chosen.length), size: bytes(size) })))
+        .child(this.button(t, "cs-pick-old", tr("Older than 30 days"), old))
+        .child(this.button(t, "cs-pick-none", tr("Clear"), (_e, cx) => { this.picked.clear(); this.confirmingMany = false; cx.notify(); }, { disabled: !chosen.length })))
+      .child(this.confirmingMany
+        ? h_flex().gap(6).items_center()
+          .child(div().flex_1().text_size(12).text_color(t.foreground).child(tr("Move {n} sessions to the Trash?", { n: String(chosen.length) })))
+          .child(this.button(t, "cs-many-no", tr("Cancel"), (_e, cx) => { this.confirmingMany = false; cx.notify(); }))
+          .child(this.button(t, "cs-many-yes", this.busy ? tr("Moving…") : tr("Move to Trash"), (_e, cx) => this.trashPicked(cx), { danger: true, disabled: this.busy }))
+        : this.button(t, "cs-many", tr("Move picked to Trash…"), (_e, cx) => { this.confirmingMany = true; cx.notify(); }, { danger: true, disabled: !chosen.length }));
   }
 
   list(t) {
     const rows = this.visible();
     const live = this.sessions.filter((s) => s.live).length;
+    const todo = this.sessions.filter(unfinished).length;
+    const pins = this.sessions.filter((s) => this.meta[s.id]?.pin).length;
+    const disk = this.sessions.reduce((a, s) => a + (s.disk ?? s.size), 0);
     const chip = (id, label, on, onClick) => h_flex().id(id).h(22).px(8).items_center().rounded(11).text_size(11)
       .cursor_pointer().bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted)
       .hover((s) => s.text_color(t.foreground)).on_click(onClick).child(label);
@@ -249,21 +439,44 @@ export default class ClaudeSessions extends View {
       .child(v_flex().flex_none().p(10).gap(8)
         .child(h_flex().items_center().gap(8)
           .child(div().flex_1().text_size(13).font_semibold().text_color(t.muted).child(tr("Sessions")))
+          .child(div().id("cs-disk").text_size(11).text_color(t.dim).tooltip(tr("On disk, sub-agents and tool output included")).child(bytes(disk)))
+          .child(div().id("cs-group").h(22).px(7).flex().items_center().rounded(6).text_size(11).cursor_pointer()
+            .bg(this.grouped ? t.selected : t.background).text_color(this.grouped ? t.foreground : t.dim).hover((st) => st.text_color(t.foreground))
+            .tooltip(tr("Group by project")).on_click((_e, cx) => { this.grouped = !this.grouped; localStorage.setItem("claude-sessions.grouped", this.grouped ? "1" : "0"); cx.notify(); })
+            .child(tr("Projects")))
+          .child(div().id("cs-clean").h(22).px(7).flex().items_center().rounded(6).text_size(11).cursor_pointer()
+            .bg(this.cleaning ? t.selected : t.background).text_color(this.cleaning ? t.foreground : t.dim).hover((st) => st.text_color(t.foreground))
+            .tooltip(tr("Pick sessions to move to the Trash")).on_click((_e, cx) => { this.cleaning = !this.cleaning; this.picked.clear(); this.confirmingMany = false; cx.notify(); })
+            .child(tr("Clean up")))
           .child(div().id("cs-refresh").size(26).flex().items_center().justify_center().rounded(6).text_color(t.dim)
             .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tr("Refresh"))
             .on_click((_e, cx) => this.refresh(cx))
             .child(this.loading ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : div().text_size(14).child("↻"))))
-        .child(h_flex().h(30).px(9).items_center().rounded(7).bg(t.raised).border_1().border_color(t.input)
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
-        .child(h_flex().gap(6).items_center()
-          .child(chip("cs-all", tr("All {n}", { n: this.sessions.length }), !this.liveOnly, (_e, cx) => { this.liveOnly = false; cx.notify(); }))
-          .child(chip("cs-live", tr("Open {n}", { n: live }), this.liveOnly, (_e, cx) => { this.liveOnly = true; cx.notify(); }))
-          .when(rows.length !== this.sessions.length && !this.liveOnly, (el) => el.child(div().text_size(11).text_color(t.dim).child(tr("{n} match", { n: rows.length }))))))
+        .child(h_flex().h(30).px(9).gap(6).items_center().rounded(7).bg(t.raised).border_1().border_color(t.input)
+          .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground))
+          .when(this.searching, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).spin(900)))
+          .when(!this.searching && this.filter.trim().length >= 2 && !this.content, (el) => el.child(div().id("cs-search-all").text_size(10.5).text_color(t.dim)
+            .cursor_pointer().hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => this.searchContent(cx))
+            .tooltip(tr("Search everything said in every session")).child(tr("↵ all text")))))
+        .when(Boolean(this.content), (el) => el.child(div().text_size(11).text_color(t.dim)
+          .child(tr("Full text: {n} sessions mention “{query}”", { n: String(Object.keys(this.content.hits).length), query: this.content.query }))))
+        .child(h_flex().gap(6).items_center().flex_wrap()
+          .child(chip("cs-all", tr("All {n}", { n: this.sessions.length }), this.mode === "all", (_e, cx) => this.setMode("all", cx)))
+          .child(chip("cs-live", tr("Open {n}", { n: live }), this.mode === "open", (_e, cx) => this.setMode("open", cx)))
+          .child(chip("cs-todo", tr("To pick up {n}", { n: todo }), this.mode === "unfinished", (_e, cx) => this.setMode("unfinished", cx))
+            .tooltip(tr("Closed while unanswered, interrupted, on an error or mid-task")))
+          .when(pins > 0, (el) => el.child(chip("cs-pins", tr("Pinned {n}", { n: pins }), this.mode === "pinned", (_e, cx) => this.setMode("pinned", cx))))
+          .child(div().flex_1())
+          .children(SORTS.map(([k, l]) => div().id(`cs-sort-${k}`).text_size(11).cursor_pointer()
+            .text_color(this.sort === k ? t.foreground : t.dim).hover((st) => st.text_color(t.foreground))
+            .on_click((_e, cx) => { this.sort = k; cx.notify(); }).child(tr(l)))))
+        .when(rows.length !== this.sessions.length, (el) => el.child(div().text_size(11).text_color(t.dim).child(tr("{n} match", { n: rows.length })))))
       .when(Boolean(this.error), (el) => el.child(div().px(12).py(6).text_size(12).text_color(t.blocked).child(this.error)))
       .child(v_flex().id("cs-list").flex_1().min_h(0).px(6).pb(8).gap(1).overflow_y_scrollbar()
         .when(!rows.length && !this.loading, (el) => el.child(div().p(12).text_size(12).text_color(t.dim)
           .child(this.sessions.length ? tr("No session matches.") : tr("No Claude Code sessions in ~/.claude/projects."))))
-        .children(rows.map((s) => this.row(t, s))));
+        .children(this.rows(t, rows)))
+      .when(this.cleaning, (el) => el.child(this.cleanupBar(t)));
   }
 
   // `label` is the English name: it keys the element id and is translated for display.
@@ -304,6 +517,9 @@ export default class ClaudeSessions extends View {
     }
     const d = this.detail?.id === s.id ? this.detail : null;
     const live = (d ?? s).live;
+    const pane = this.paneOf(d ?? s);
+    const pinned = Boolean(this.meta[s.id]?.pin);
+    const hit = this.content?.hits[s.id];
     const resumeCmd = `cd ${quote(s.cwd ?? "~")} && claude --resume ${s.id}`;
     const confirming = this.confirming === s.id;
     const messages = d?.messages ?? [];
@@ -315,8 +531,11 @@ export default class ClaudeSessions extends View {
           .child(this.status(t, live) ?? div())
           .child(div().flex_1().min_w(0).truncate().text_size(16).font_semibold().text_color(t.foreground).child(s.title ?? tr("(untitled)"))))
         .child(h_flex().gap(6).flex_wrap()
-          .child(this.button(t, "cs-resume", tr("Resume in new tab"), () => this.resume(s), {
-            primary: true, disabled: Boolean(live), tip: live ? tr("Already open in Claude Code") : `claude --resume ${s.id}` }))
+          .child(pane
+            ? this.button(t, "cs-goto", tr("Go to its tab"), () => run("tab.select", { id: pane.tab }), { primary: true, tip: tr("Open in Claude Code in this window") })
+            : this.button(t, "cs-resume", tr("Resume in new tab"), () => this.resume(s), {
+              primary: true, disabled: Boolean(live), tip: live ? tr("Already open in Claude Code (not in a Herdr tab)") : `claude --resume ${s.id}` }))
+          .child(this.button(t, "cs-pin", pinned ? tr("Unpin") : tr("Pin"), (_e, cx) => this.setMeta(s.id, { pin: !pinned }, cx), { tip: tr("Pinned sessions stay at the top") }))
           .child(this.button(t, "cs-copy-id", tr("Copy ID"), (_e, cx) => { cx.write_to_clipboard(s.id); notify({ title: tr("Copied session id"), body: s.id }); }))
           .child(this.button(t, "cs-copy-cmd", tr("Copy resume command"), (_e, cx) => { cx.write_to_clipboard(resumeCmd); notify({ title: tr("Copied"), body: resumeCmd }); }))
           .child(this.button(t, "cs-reveal", tr("Show in Finder"), () => exec("open", ["-R", s.path])))
@@ -339,7 +558,16 @@ export default class ClaudeSessions extends View {
           .when(Boolean(d?.tools?.length), (el) => el.child(this.fact(t, "Tools", d.tools.slice(0, 8).map(([n, c]) => `${n} ${c}`).join(" · "))))
           .child(this.fact(t, "Version", s.version ? `Claude Code ${s.version}` : null))
           .child(this.fact(t, "File", `${shortHome(s.path)} · ${bytes(s.size)}`, s.path))
-          .when(Boolean(live), (el) => el.child(this.fact(t, "Open", `${live.name ?? "Claude Code"} · ${statusLabel(live.status)} · pid ${live.pid}`)))))
+          .when(Boolean(live), (el) => el.child(this.fact(t, "Open", `${live.name ?? "Claude Code"} · ${statusLabel(live.status)} · pid ${live.pid}`))))
+        .child(this.workView(t, s, d))
+        .child(h_flex().h(28).px(9).items_center().rounded(7).bg(t.raised).border_1().border_color(t.input)
+          .child(Input.new(this.noteInput).flex_1().h_full().text_size(12).text_color(t.foreground))))
+      .when(Boolean(hit), (el) => el.child(h_flex().flex_none().px(14).py(6).gap(8).items_center().border_b_1().border_color(t.border).text_size(12)
+        .child(div().flex_1().text_color(t.muted).child(this.matchesOnly
+          ? tr("Showing the {n} messages that mention “{query}”", { n: String(d?.total ?? hit.hits), query: this.content.query })
+          : tr("Whole conversation · “{query}” appears {n} times", { n: String(hit.hits), query: this.content.query })))
+        .child(this.button(t, "cs-matches", this.matchesOnly ? tr("Whole conversation") : tr("Only matches"),
+          (_e, cx) => { this.matchesOnly = !this.matchesOnly; this.shown = PAGE; this.load(s, cx); cx.notify(); }))))
       .child(v_flex().id(`cs-conv-${s.id}`).flex_1().min_h(0).p(14).gap(8).overflow_y_scrollbar()
         .when(Boolean(this.detailError), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.detailError)))
         .when(!d && !this.detailError, (el) => el.child(h_flex().gap(8).items_center().text_size(12).text_color(t.dim)
@@ -349,6 +577,38 @@ export default class ClaudeSessions extends View {
           .on_click((_e, cx) => { this.shown += PAGE; cx.notify(); })
           .child(from > 0 ? tr("Show {n} earlier messages", { n: Math.min(PAGE, from) }) : tr("{n} earlier messages are not loaded", { n: hidden }))))
         .children(messages.slice(from).map((m, i) => this.message(t, m, from + i))));
+  }
+
+  // What the session did and how it ended: from the list right away, files and commits once
+  // the detail is read.
+  workView(t, s, d) {
+    const parts = [
+      tr(ENDINGS[s.ending] ?? "Finished"),
+      s.editCount ? tr("{n} files edited", { n: String(s.editCount) }) : null,
+      s.commitCount ? tr("{n} commits", { n: String(s.commitCount) }) : null,
+      s.errors ? tr("{n} tool errors", { n: String(s.errors) }) : null,
+      s.interrupts ? tr("{n} interrupted", { n: String(s.interrupts) }) : null,
+      s.compacts ? tr("{n} compactions", { n: String(s.compacts) }) : null,
+    ].filter(Boolean);
+    const files = d?.edits ?? [];
+    const commits = d?.commits ?? [];
+    const shownFiles = this.allFiles ? files : files.slice(0, 6);
+    return v_flex().gap(6).p(10).rounded(8).bg(t.raised)
+      .child(h_flex().gap(8).items_center().text_size(12)
+        .child(div().flex_none().font_semibold().text_color(t.foreground).child(tr("What it did")))
+        .child(div().flex_1().min_w(0).text_color(unfinished(s) ? (t.working ?? t.accent) : t.muted).child(parts.join(" · "))))
+      .when(commits.length > 0, (el) => el.child(v_flex().gap(2)
+        .children(commits.slice(-6).map((c, i) => h_flex().id(`cs-commit-${i}`).gap(8).text_size(11.5)
+          .child(div().flex_none().text_color(t.dim).child(when(c.at).slice(5)))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(c.message))))))
+      .when(files.length > 0, (el) => el.child(v_flex().gap(1)
+        .children(shownFiles.map((f, i) => div().id(`cs-file-${i}`).text_size(11.5).text_color(t.muted).truncate()
+          .cursor_pointer().hover((st) => st.text_color(t.foreground)).tooltip(tr("Click to copy"))
+          .on_click((_e, cx) => { cx.write_to_clipboard(f); notify({ title: tr("Copied"), body: f }); })
+          .child(shortHome(f))))
+        .when(files.length > 6, (el2) => el2.child(div().id("cs-files-more").text_size(11).text_color(t.dim).cursor_pointer()
+          .hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => { this.allFiles = !this.allFiles; cx.notify(); })
+          .child(this.allFiles ? tr("Show fewer") : tr("{n} more files", { n: String(files.length - 6) }))))));
   }
 
   render() {

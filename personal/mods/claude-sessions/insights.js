@@ -35,11 +35,88 @@ function card(t, title, body, note) {
     .child(body);
 }
 
-function tile(t, label, value, sub) {
+// The change from the span before as "▲ 12%" (or "new" when there was nothing before).
+function change(now, before) {
+  if (before == null || now == null) return null;
+  if (!before) return now ? tr("new") : null;
+  const d = (now - before) / before;
+  if (Math.abs(d) < 0.005) return "± 0%";
+  return `${d > 0 ? "▲" : "▼"} ${Math.round(Math.abs(d) * 100)}%`;
+}
+
+function tile(t, label, value, sub, delta, prevDays) {
   return v_flex().flex_1().min_w(130).gap(3).p(12).rounded(10).bg(t.background).border_1().border_color(t.border)
     .child(div().text_size(11).text_color(t.dim).child(label))
-    .child(div().text_size(22).font_semibold().text_color(t.foreground).child(value))
+    .child(h_flex().gap(8).items_end()
+      .child(div().text_size(22).font_semibold().text_color(t.foreground).child(value))
+      .when(Boolean(delta), (el) => el.child(div().id(`delta-${label}`).pb(4).text_size(11).text_color(t.muted)
+        .tooltip(tr("Compared with the {n} days before", { n: String(prevDays) })).child(delta))))
     .child(div().text_size(11).text_color(t.muted).truncate().child(sub ?? ""));
+}
+
+const clock = (sec) => {
+  const d = new Date(sec * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+// Each plan limit: used share, the pace since the window opened (and over the last day once
+// the status line has recorded some history), and whether that pace runs it out before reset.
+function limitRow(t, w) {
+  const label = w.key === "five_hour" ? tr("5-hour") : tr("Weekly");
+  if (w.reset) {
+    return v_flex().gap(4).child(h_flex().text_size(12.5).child(div().flex_1().text_color(t.muted).child(label))
+      .child(div().text_color(t.dim).child(tr("reset · waiting for the next reply"))));
+  }
+  const atReset = Math.min(100, w.used + (w.pacePerHour ?? 0) * Math.max(0, (w.resetsAt - Date.now() / 1000) / 3600));
+  const verdict = w.runsOut
+    ? tr("At this pace it runs out around {time}, before it resets at {reset}.", { time: clock(w.runsOut), reset: clock(w.resetsAt) })
+    : tr("At this pace it reaches about {n}% by its reset at {reset}.", { n: String(Math.round(atReset)), reset: clock(w.resetsAt) });
+  const recent = w.recentPerHour == null ? null : w.runsOutRecent
+    ? tr("Over the last day: {n}% an hour, out around {time}.", { n: w.recentPerHour.toFixed(1), time: clock(w.runsOutRecent) })
+    : tr("Over the last day: {n}% an hour.", { n: w.recentPerHour.toFixed(1) });
+  const fill = w.used >= 90 || w.runsOut ? (t.ansi1 ?? t.blocked) : w.used >= 70 ? (t.ansi3 ?? t.working) : t.accent;
+  return v_flex().gap(5)
+    .child(h_flex().gap(8).items_center().text_size(12.5)
+      .child(div().w(70).flex_none().text_color(t.muted).child(label))
+      .child(div().flex_1().h(6).rounded(3).bg(t.raised).child(div().h_full().rounded(3).bg(fill).w(`${Math.max(1, w.used)}%`)))
+      .child(div().w(92).flex_none().text_right().text_color(t.foreground).child(tr("{n}% used", { n: String(Math.round(w.used)) }))))
+    .child(div().pl(78).text_size(12).text_color(t.foreground).child(verdict))
+    .child(div().pl(78).text_size(11).text_color(t.dim)
+      .child([tr("{n}% an hour since it opened", { n: (w.pacePerHour ?? 0).toFixed(1) }), recent].filter(Boolean).join(" · ")));
+}
+
+function limits(t, u) {
+  if (!u?.windows?.length) {
+    return div().text_size(12).text_color(t.dim)
+      .child(tr("No reading yet: the status line saves one after Claude Code's next reply (see personal/README.md)."));
+  }
+  const peaks = u.fiveHourPeaks ?? [];
+  return v_flex().gap(12)
+    .children(u.windows.map((w) => limitRow(t, w)))
+    .when(peaks.length > 1, (el) => el.child(v_flex().gap(6)
+      .child(div().text_size(11.5).text_color(t.muted).child(tr("Highest use in each 5-hour window")))
+      .child(bars(t, "peaks", peaks, (r) => r.peak, (r) => tr("Window ending {time}: {n}% at most", { time: clock(r.resetsAt), n: String(Math.round(r.peak)) }),
+        (r) => clock(r.resetsAt).slice(0, 5), 70))))
+    .when(!u.recorded, (el) => el.child(div().text_size(11).text_color(t.dim)
+      .child(tr("The trend fills in as the status line records readings."))));
+}
+
+// What the sessions in range produced and how they went; unfinished ones open in Sessions.
+function work(self, t, w) {
+  const stat = (id, label, value, sub, onClick) => v_flex().id(`work-${id}`).flex_1().min_w(110).gap(2).p(10).rounded(8).bg(t.raised)
+    .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
+    .child(div().text_size(11).text_color(t.dim).child(label))
+    .child(div().text_size(18).font_semibold().text_color(t.foreground).child(value))
+    .child(div().text_size(11).text_color(t.muted).truncate().child(sub ?? ""));
+  const unfinished = ["unanswered", "interrupted", "error", "working"].reduce((a, k) => a + (w.endings?.[k] ?? 0), 0);
+  return h_flex().gap(8).flex_wrap()
+    .child(stat("files", tr("Files edited"), full(w.filesEdited)))
+    .child(stat("commits", tr("Commits"), full(w.commits)))
+    .child(stat("errors", tr("Tool errors"), full(w.errors), tr("in {n} sessions", { n: String(w.sessionsWithErrors) })))
+    .child(stat("interrupts", tr("Interrupted"), full(w.interrupts), tr("turns you stopped")))
+    .child(stat("compacts", tr("Compactions"), full(w.compacts), tr("context summarized")))
+    .child(stat("unfinished", tr("To pick up"), full(unfinished), tr("closed mid-task · open list"), (_e, cx) => self.showUnfinished(cx)));
 }
 
 // Vertical bars anchored to the baseline. Each column is the hover target. `label(r)` names a
@@ -159,9 +236,22 @@ function ranked(t, id, items, label, value, text, onClick) {
       .child(div().h_full().rounded(3).bg(t.accent).w(`${Math.max(1, (value(it) / max) * 100)}%`)))));
 }
 
-function takeaways(t, s) {
-  const i = s.insights, tot = s.totals;
+function takeaways(t, s, u) {
+  const i = s.insights, tot = s.totals, p = s.previous;
   const lines = [];
+  for (const w of u?.windows ?? []) {
+    if (w.runsOut) lines.push(tr("{window} limit: at this pace it runs out around {time}, before its reset.",
+      { window: w.key === "five_hour" ? tr("5-hour") : tr("Weekly"), time: clock(w.runsOut) }));
+  }
+  if (p && p.prompts) {
+    const d = (tot.prompts - p.prompts) / p.prompts;
+    lines.push(Math.abs(d) < 0.05
+      ? tr("About as many prompts as the {n} days before ({prev}).", { n: String(s.days), prev: full(p.prompts) })
+      : d > 0 ? tr("{pct} more prompts than the {n} days before ({prev} then).", { pct: `${Math.round(d * 100)}%`, n: String(s.days), prev: full(p.prompts) })
+      : tr("{pct} fewer prompts than the {n} days before ({prev} then).", { pct: `${Math.round(-d * 100)}%`, n: String(s.days), prev: full(p.prompts) }));
+  }
+  if (s.work?.errors && tot.tools) lines.push(tr("{rate} of tool calls failed ({n} errors in {sessions} sessions).",
+    { rate: `${((s.work.errors / tot.tools) * 100).toFixed(1)}%`, n: full(s.work.errors), sessions: String(s.work.sessionsWithErrors) }));
   if (i.busiestDay) lines.push(tr("Busiest day: {date} with {prompts} prompts and {tools} tool calls.",
     { date: String(i.busiestDay.date), prompts: String(i.busiestDay.prompts), tools: full(i.busiestDay.tools) }));
   if (i.peakHour != null) lines.push(i.peakWeekday != null
@@ -194,21 +284,24 @@ export function insightsView(self, t) {
     .when(Boolean(s), (el) => el.child(div().text_size(11).text_color(t.dim).child(`${s.since ?? ""} – ${s.until}`)));
   if (self.statsError) return v_flex().size_full().child(head).child(div().p(16).text_size(12).text_color(t.blocked).child(self.statsError));
   if (!s) return v_flex().size_full().child(head).child(div().p(16).text_size(12).text_color(t.dim).child(tr("Reading sessions…")));
-  const tot = s.totals, i = s.insights;
+  const tot = s.totals, i = s.insights, p = s.previous;
+  const vs = (now, key) => (p ? change(now, p[key]) : null);
   const tokTip = (r) => `${r.date}\n${tr("Output {n}", { n: full(r.output) })}\n${tr("Input {input} · cache read {read} · cache write {write}", { input: full(r.input), read: full(r.cacheRead), write: full(r.cacheWrite) })}`;
   return v_flex().size_full().min_h(0)
     .child(head)
     .child(v_flex().id("insights-body").flex_1().min_h(0).p(16).gap(14).overflow_y_scrollbar()
       .child(h_flex().gap(10).flex_wrap()
-        .child(tile(t, tr("Sessions"), full(tot.sessions), tr("{n} prompts each", { n: String(i.promptsPerSession) })))
-        .child(tile(t, tr("Prompts"), full(tot.prompts), tr("{n} replies", { n: full(tot.replies) })))
-        .child(tile(t, tr("Active days"), full(tot.activeDays), tr("streak {n} · longest {longest}", { n: String(i.streak), longest: String(i.longestStreak) })))
+        .child(tile(t, tr("Sessions"), full(tot.sessions), tr("{n} prompts each", { n: String(i.promptsPerSession) }), vs(tot.sessions, "sessions"), s.days))
+        .child(tile(t, tr("Prompts"), full(tot.prompts), tr("{n} replies", { n: full(tot.replies) }), vs(tot.prompts, "prompts"), s.days))
+        .child(tile(t, tr("Active days"), full(tot.activeDays), tr("streak {n} · longest {longest}", { n: String(i.streak), longest: String(i.longestStreak) }), vs(tot.activeDays, "activeDays"), s.days))
         .child(tile(t, tr("Active time"), tr("{n}h", { n: String(tot.activeHours) }), tr("breaks over 30m excluded")))
-        .child(tile(t, tr("Tool calls"), compact(tot.tools), tr("{n} per prompt", { n: (tot.tools / Math.max(1, tot.prompts)).toFixed(1) })))
-        .child(tile(t, tr("Output tokens"), compact(tot.output), tr("{n} per reply", { n: full(i.outputPerReply) })))
-        .child(tile(t, tr("All tokens"), compact(tot.tokens), tr("input, output and cache")))
+        .child(tile(t, tr("Tool calls"), compact(tot.tools), tr("{n} per prompt", { n: (tot.tools / Math.max(1, tot.prompts)).toFixed(1) }), vs(tot.tools, "tools"), s.days))
+        .child(tile(t, tr("Output tokens"), compact(tot.output), tr("{n} per reply", { n: full(i.outputPerReply) }), vs(tot.output, "output"), s.days))
+        .child(tile(t, tr("All tokens"), compact(tot.tokens), tr("input, output and cache"), vs(tot.tokens, "tokens"), s.days))
         .child(tile(t, tr("Cache hit rate"), pct(i.cacheHitRate), tr("{n} read from cache", { n: compact(tot.cacheRead) }))))
-      .child(card(t, tr("Takeaways"), takeaways(t, s)))
+      .child(card(t, tr("Takeaways"), takeaways(t, s, self.usage)))
+      .child(card(t, tr("Plan limits"), limits(t, self.usage), tr("from Claude Code's status line")))
+      .child(card(t, tr("What the sessions did"), work(self, t, s.work ?? {}), tr("sessions active in this range")))
       .child(card(t, tr("Prompt calls"), promptCalls(self, t, s), tr("hover a bar for details")))
       .child(card(t, tr("Output tokens per day"), bars(t, "tokens", s.daily, (r) => r.output, tokTip), tr("input and cache in the tooltip")))
       .child(card(t, tr("When you prompt"), heatmap(t, s.heat), tr("local time")))
