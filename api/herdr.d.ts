@@ -374,6 +374,18 @@ export function placement(): {
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
 
+/** `text` in the person's language: an English text exactly as written, looked up in the
+ *  language's catalog (defaults/i18n/<code>.json, then <app home>/i18n/<code>.json), else
+ *  itself. `{name}` placeholders are filled from `values`, in English too:
+ *  `tr("{n} tabs", { n: 3 })`. Wrap whole sentences, not pieces, so word order can change. */
+export function tr(text: string, values?: Record<string, unknown>): string;
+
+/** The language showing now: "en" or a catalog's code ("ko"). Change it with `app.language`. */
+export function language(): string;
+
+/** Every language to choose from, English first: its code, its own name and its flag emoji. */
+export function languages(): { code: string; name: string; flag: string }[];
+
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and
  *  whether it's light. */
 export function themes(): { name: string; light: boolean; colors: Record<string, string> }[];

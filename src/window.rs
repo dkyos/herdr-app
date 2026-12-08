@@ -1086,7 +1086,12 @@ impl AppWindow {
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
         }
+        let language = settings::get().language.clone();
         if settings::set(s) {
+            if settings::get().language != language {
+                #[cfg(target_os = "macos")]
+                crate::macos::refresh_menus(cx);
+            }
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }
@@ -1101,6 +1106,7 @@ impl AppWindow {
         let s_time = mtime(&settings::path());
         let settings_changed = s_time.is_none() || s_time != self.watched.settings;
         if settings_changed {
+            crate::i18n::reload();
             let loaded = settings::load_person();
             crate::telemetry::set_setting(settings::telemetry_setting(&loaded));
             if let Some(mode) = settings::updates_setting(&loaded) {
@@ -4030,6 +4036,14 @@ impl AppWindow {
                 self.picked_theme = self.chrome.look.theme.clone();
                 self.save();
                 self.apply_look(window, cx);
+            }
+            "app.language" => {
+                let code = Self::arg(a, "code").unwrap_or_default().to_owned();
+                if !crate::i18n::known(&code) {
+                    return self.fail(format!("no language {code:?}"));
+                }
+                crate::i18n::reload();
+                self.write_person(|p| p.language = (code != crate::i18n::ENGLISH).then_some(code), window, cx);
             }
             "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" => {
                 let zoom = settings::next_zoom(match name {

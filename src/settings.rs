@@ -400,6 +400,9 @@ pub struct Person {
     /// The panels' font (their sizes follow zoom).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_font: Option<String>,
+    /// The language the app's words show in (i18n.rs); English when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     /// Anonymous usage data (telemetry.rs). On unless set to false.
     #[serde(skip_serializing_if = "is_true")]
     pub telemetry: bool,
@@ -498,6 +501,7 @@ impl Default for Person {
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
             ui_font: None,
+            language: None,
             telemetry: true,
             clipboard_write: true,
             copy_on_select: true,
@@ -558,6 +562,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wsl: Option<String>,
     pub sounds: Sounds,
+    /// The language the app's words show in: a code i18n.rs has a catalog for, "en" otherwise.
+    pub language: String,
 }
 
 /// Attention sounds: when an agent needs you, and when one finished while you
@@ -608,6 +614,7 @@ impl Default for Settings {
             option_as_alt: OptionAsAlt::Auto,
             wsl: crate::wsl::active().map(str::to_owned),
             sounds: Sounds::default(),
+            language: crate::i18n::ENGLISH.into(),
         }
     }
 }
@@ -654,6 +661,7 @@ impl Settings {
             minimum_contrast: person.minimum_contrast,
             option_as_alt: person.option_as_alt,
             wsl: d.wsl,
+            language: person.language.clone().filter(|code| crate::i18n::known(code)).unwrap_or(d.language),
         }
     }
 }

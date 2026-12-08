@@ -1561,6 +1561,13 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("window", reader(reads.clone(), "window", |s| &s.window))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
         .function("settings", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::get()).unwrap_or(Value::Null))))
+        .function("tr", |a| {
+            let text = a.string(0)?.to_owned();
+            let values = a.get(1).filter(|v| !v.is_null()).map(from_host);
+            Ok(crate::i18n::translate_in(&crate::i18n::current(), &text, values.as_ref().and_then(Value::as_object)).into())
+        })
+        .function("language", |_| Ok(crate::i18n::current().into()))
+        .function("languages", |_| Ok(to_host(&Value::Array(crate::i18n::languages()))))
         .function("keys", |_| {
             let list: Vec<Value> = crate::keys::listing().into_iter().map(|(s, k, a)| json!({ "section": s, "keys": k, "action": a })).collect();
             Ok(to_host(&Value::Array(list)))
