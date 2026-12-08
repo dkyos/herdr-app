@@ -28,7 +28,7 @@ struct Catalog {
 static LOADED: Mutex<Option<HashMap<String, Arc<Catalog>>>> = Mutex::new(None);
 
 fn user_dir() -> PathBuf {
-    crate::mods::home().join("i18n")
+    crate::mods::app_dir().join("i18n")
 }
 
 fn shipped(code: &str) -> Option<&'static [u8]> {

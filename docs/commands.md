@@ -586,6 +586,14 @@ Use a theme (a preset or themes/<name>.json).
 |---|---|
 | `name` | yes |
 
+## `app.language`
+
+Show the app's words in a language: en, ko, or one with a catalog in i18n/<code>.json.
+
+| Argument | Required |
+|---|---|
+| `code` | yes |
+
 ## `app.zoom_in`
 
 Make everything bigger.

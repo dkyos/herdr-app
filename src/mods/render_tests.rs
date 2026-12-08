@@ -194,6 +194,14 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     for (name, value) in values {
         module = module.function(name, move |_| Ok(to_host(&value)));
     }
+    // Words in English, as the shipped catalogs' source: tr fills placeholders only.
+    module = module
+        .function("tr", |a| {
+            let values = a.get(1).filter(|v| !v.is_null()).map(from_host);
+            Ok(crate::i18n::translate_in(crate::i18n::ENGLISH, a.string(0)?, values.as_ref().and_then(Value::as_object)).into())
+        })
+        .function("language", |_| Ok(crate::i18n::ENGLISH.into()))
+        .function("languages", |_| Ok(to_host(&Value::Array(crate::i18n::languages()))));
     module = module.function("feedbackPreview", |a| {
         Ok(to_host(
             &json!({"available":true,"body":{"message":a.string(0)?,"email":a.string(1)?}}),

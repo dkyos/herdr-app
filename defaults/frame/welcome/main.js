@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window } from "herdr";
+import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window, tr } from "herdr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -181,8 +181,8 @@ export default class Welcome extends View {
   title(t, text, sub) {
     return v_flex()
       .gap(6)
-      .child(div().text_size(18).font_semibold().text_color(t.foreground).child(text))
-      .when(Boolean(sub), (el) => el.child(this.para(t, sub)));
+      .child(div().text_size(18).font_semibold().text_color(t.foreground).child(tr(text)))
+      .when(Boolean(sub), (el) => el.child(this.para(t, tr(sub))));
   }
 
   button(t, id, label, primary, onClick, icon) {
@@ -200,7 +200,7 @@ export default class Welcome extends View {
       .when(!primary, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground).bg(t.hover)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(onClick)
-      .child(label)
+      .child(tr(label))
       .when(Boolean(icon), (el) => el.child(svg(I(icon)).size(14)));
   }
 
@@ -225,7 +225,7 @@ export default class Welcome extends View {
             .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => onPick(value, cx))
-            .child(label),
+            .child(tr(label)),
         ),
       );
   }
@@ -265,7 +265,7 @@ export default class Welcome extends View {
       .gap(12)
       .items_start()
       .child(div().flex_none().w(32).h(32).rounded(9).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(I(icon)).size(16).text_color(t.accent)))
-      .child(v_flex().flex_1().min_w(0).gap(3).child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(title)).child(this.para(t, body)));
+      .child(v_flex().flex_1().min_w(0).gap(3).child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(tr(title))).child(this.para(t, tr(body))));
   }
 
   copyLine(t, text, id = "w-copy") {
@@ -299,7 +299,7 @@ export default class Welcome extends View {
               this.copied = id;
               cx.notify();
             })
-            .child(copied ? "Copied" : "Copy"),
+            .child(copied ? tr("Copied") : tr("Copy")),
         ),
       );
   }
@@ -317,11 +317,11 @@ export default class Welcome extends View {
           .gap(10)
           .items_center()
           .child(svg(I("terminal")).size(16).text_color(t.muted))
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Coming from herdr?")),
+          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(tr("Coming from herdr?"))),
       )
-      .child(this.para(t, "This is a new app on a new core. Your herdr workspaces stay where they are; nothing moves over."))
-      .child(this.para(t, "Same idea as before: spaces, tabs and terminals."))
-      .child(this.para(t, "Want your keybinds and settings carried over? Give your agent this line:"))
+      .child(this.para(t, tr("This is a new app on a new core. Your herdr workspaces stay where they are; nothing moves over.")))
+      .child(this.para(t, tr("Same idea as before: spaces, tabs and terminals.")))
+      .child(this.para(t, tr("Want your keybinds and settings carried over? Give your agent this line:")))
       .child(this.copyLine(t, MIGRATE, "w-migrate-copy"));
   }
 
@@ -335,8 +335,8 @@ export default class Welcome extends View {
       .child(this.feature(t, "messages", "Agents can start helpers", "They show up under the agent that started them. Click one to watch it."))
       .child(this.feature(t, "layers", "Your other machines, in the same window", "A server or a Mac mini runs its own herdr-core, so its agents keep going even while this laptop sleeps."))
       .child(div().h(1).bg(t.border))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
-      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child("Size")).child(this.sizeControl(t)))
+      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child(tr("Appearance"))).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
+      .child(h_flex().gap(10).items_center().child(div().w(84).text_size(13).text_color(t.muted).child(tr("Size"))).child(this.sizeControl(t)))
       .child(this.comingFromHerdr(t));
   }
 
@@ -350,7 +350,7 @@ export default class Welcome extends View {
       .border_color(t.border)
       .child(svg(W(icon)).size(15).text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(name))
-      .child(div().text_size(12).text_color(t.dim).child(note))
+      .child(div().text_size(12).text_color(t.dim).child(tr(note)))
       .child(div().w(8).h(8).rounded(4).bg(ok ? t.ansi2 : t.dim));
   }
 
@@ -365,11 +365,11 @@ export default class Welcome extends View {
           .border_color(t.border)
           .bg(t.background)
           .overflow_hidden()
-          .child(this.machineRow(t, "monitor", "This computer", "here", true))
+          .child(this.machineRow(t, "monitor", tr("This computer"), "here", true))
           .children(this.machines.map((m) => v_flex()
             .child(this.machineRow(t, "server", m.name, m.state === "connected" ? "connected" : (m.state ?? "offline").replace(/_/g, " "), m.state === "connected"))
             .when(m.state === "needs_login", el => el.child(v_flex().p(12).gap(6)
-              .child(div().text_size(12).text_color(t.blocked).child("needs a login: run"))
+              .child(div().text_size(12).text_color(t.blocked).child(tr("needs a login: run")))
               .child(this.copyLine(t, `hc machine login ${m.name}`, `w-login-copy-${m.name}`))))))
           .child(
             h_flex()
@@ -385,10 +385,10 @@ export default class Welcome extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => run("mod.open", { name: "machine-add" }))
               .child(svg(W("plus")).size(15))
-              .child("Add a machine"),
+              .child(tr("Add a machine")),
           ),
       )
-      .child(this.para(t, "Not now? Add machine is in the machine menu at the bottom of the sidebar."));
+      .child(this.para(t, tr("Not now? Add machine is in the machine menu at the bottom of the sidebar.")));
   }
 
   panelCard(t, p) {
@@ -419,10 +419,10 @@ export default class Welcome extends View {
             h_flex()
               .gap(8)
               .items_center()
-              .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(p.title))
+              .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(tr(p.title)))
               .child(div().px(6).py(0.5).rounded(5).bg(t.hover).text_size(11).text_color(t.dim).child(`mods/${p.id}`)),
           )
-          .child(this.para(t, p.about)),
+          .child(this.para(t, tr(p.about))),
       )
       .child(
         div()
@@ -454,7 +454,7 @@ export default class Welcome extends View {
           .p(12)
           .rounded(10)
           .bg(t.raised)
-          .child(this.para(t, "Ask your agent for a board of your agents, your pull requests, a cost meter, or the sidebar on the right. Not sure what's possible? Ask it that too.")),
+          .child(this.para(t, tr("Ask your agent for a board of your agents, your pull requests, a cost meter, or the sidebar on the right. Not sure what's possible? Ask it that too."))),
       );
   }
 
@@ -478,22 +478,22 @@ export default class Welcome extends View {
                 .flex_1()
                 .min_w(0)
                 .gap(2)
-                .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("One key opens everything"))
-                .child(this.para(t, "It opens the command palette, with every action by name and its key. It works the same in every layout.")),
+                .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(tr("One key opens everything")))
+                .child(this.para(t, tr("It opens the command palette, with every action by name and its key. It works the same in every layout."))),
             ),
         ),
       )
       .child(this.title(t, "Make it yours", "Every part of this window is a layout or a mod: plain files your agent can change or add to. Give it this line to start:"))
       .child(this.copyLine(t, ASK))
-      .child(this.para(t, "Then ask for anything: \u201cmove the sidebar to the right\u201d, \u201ca panel with my pull requests\u201d."))
+      .child(this.para(t, tr("Then ask for anything: \u201cmove the sidebar to the right\u201d, \u201ca panel with my pull requests\u201d.")))
       .child(
         v_flex()
           .gap(6)
           .p(12)
           .rounded(10)
           .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Your terminals, outside this window too"))
-          .child(this.para(t, "hc is herdr-core's command line. In any terminal, hc ls lists everything running and hc attach t3 jumps into one. Your agents can use it to start and watch other agents for you. Tell them to read hc's help, or make it a skill.")),
+          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(tr("Your terminals, outside this window too")))
+          .child(this.para(t, tr("hc is herdr-core's command line. In any terminal, hc ls lists everything running and hc attach t3 jumps into one. Your agents can use it to start and watch other agents for you. Tell them to read hc's help, or make it a skill."))),
       )
       .child(
         v_flex()
@@ -501,10 +501,10 @@ export default class Welcome extends View {
           .p(12)
           .rounded(10)
           .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("More examples in Settings"))
-          .child(this.para(t, "Settings \u203a Look has more layouts to try or start from, Herdr 98 among them. Your agent can copy any of them and change anything.")),
+          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(tr("More examples in Settings")))
+          .child(this.para(t, tr("Settings \u203a Look has more layouts to try or start from, Herdr 98 among them. Your agent can copy any of them and change anything."))),
       )
-      .child(this.para(t, "Something off or missing? Settings \u203a Send feedback. We read every one."));
+      .child(this.para(t, tr("Something off or missing? Settings \u203a Send feedback. We read every one.")));
   }
 
   render() {
@@ -546,10 +546,10 @@ export default class Welcome extends View {
           .border_b(1)
           .border_color(t.border)
           .child(image("frame/welcome/herdr.png").w(24).h(24).rounded(6).flex_none())
-          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Welcome to Herdr"))
+          .child(div().text_size(14).font_semibold().text_color(t.foreground).child(tr("Welcome to Herdr")))
           .child(div().px(6).py(0.5).rounded(5).border_1().border_color(t.input).text_color(t.muted).text_size(10.5).font_semibold().child("BETA"))
           .child(div().flex_1())
-          .child(div().text_size(11.5).text_color(t.dim).child("Drag to move"))
+          .child(div().text_size(11.5).text_color(t.dim).child(tr("Drag to move")))
           .child(
             div()
               .id("w-close")

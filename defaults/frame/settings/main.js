@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { language, languages, hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, tr } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -32,7 +32,7 @@ export default class Settings extends View {
     this.section = SECTIONS.some((s) => s.id === asked) ? asked : "look";
     this.picking = null; // "font" | "ui_font" | "wsl" while its list is open
     this.filter = "";
-    this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
+    this.fontInput = InputState.new({ placeholder: tr("Type to search fonts") });
     this.fontInput.on("change", (_e, cx) => { this.filter = this.fontInput.value(); cx.notify(); });
     this.renameInput = InputState.new();
     this.renameInput.on("focus", (_e, cx) => { this.renameFocused = true; cx.notify(); });
@@ -138,11 +138,11 @@ export default class Settings extends View {
       let next;
       try {
         await this.load();
-        if (this.broken) return { title: "settings.json has errors: fix it first" };
+        if (this.broken) return { title: tr("settings.json has errors: fix it first") };
         next = JSON.parse(JSON.stringify(this.person));
         edit(next);
       } catch (e) {
-        return { title: "Cannot read settings.json", body: String(e?.message ?? e) };
+        return { title: tr("Cannot read settings.json"), body: String(e?.message ?? e) };
       }
       try {
         await writeTextFile(this.file(), JSON.stringify(next, null, 2) + "\n", this.raw);
@@ -152,7 +152,7 @@ export default class Settings extends View {
         error = e;
       }
     }
-    return { title: "Not saved to settings.json", body: String(error?.message ?? error) };
+    return { title: tr("Not saved to settings.json"), body: String(error?.message ?? error) };
   }
 
   close() {
@@ -309,7 +309,7 @@ export default class Settings extends View {
   }
 
   layoutTitle(name) {
-    return this.layoutTitles?.[name] || (Object.hasOwn(LOOKS, name) ? LOOKS[name] : name);
+    return this.layoutTitles?.[name] || (Object.hasOwn(LOOKS, name) ? tr(LOOKS[name]) : name);
   }
 
   layoutThumbnail(t, name, height) {
@@ -322,7 +322,7 @@ export default class Settings extends View {
     return this.pickerTile(t, selected)
       .id(`st-l-${name}`)
       .role("button")
-      .accessibility_label(selected ? `${title}, in use` : title)
+      .accessibility_label(selected ? tr("{title}, in use", { title }) : title)
       .tooltip(title)
       .on_click((_e, cx) => {
         run("layout.switch", { name });
@@ -346,12 +346,12 @@ export default class Settings extends View {
       .child(v_flex().flex_grow(1).flex_basis(125).min_w(0).gap(5)
         .child(h_flex().items_center().flex_wrap().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child(title))
-          .child(div().px(7).py(2).rounded(6).bg(t.hover).text_size(11).font_medium().text_color(t.accent).child("In use")))
-        .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child("This layout has no options."))));
+          .child(div().px(7).py(2).rounded(6).bg(t.hover).text_size(11).font_medium().text_color(t.accent).child(tr("In use"))))
+        .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child(tr("This layout has no options.")))));
     return v_flex().w_full().gap(26)
-      .child(this.group(t, "Layout", options ? [active, options] : [active]))
+      .child(this.group(t, tr("Layout"), options ? [active, options] : [active]))
       .when(others.length > 0, (el) => el.child(v_flex().w_full()
-        .child(this.heading(t, "Other layouts", others.length))
+        .child(this.heading(t, tr("Other layouts"), others.length))
         .child(h_flex().w_full().flex_wrap().gap(6)
           .children(others.map((name) => {
             const title = this.layoutTitle(name);
@@ -388,24 +388,24 @@ export default class Settings extends View {
     return v_flex()
       .w_full()
       .child(h_flex().px(16).pt(10).gap(8).flex_wrap().items_center()
-        .child(div().text_size(12).font_medium().text_color(t.muted).child(`${title} options`))
-        .child(div().text_size(12).text_color(t.muted).child("Only affects this layout.")))
+        .child(div().text_size(12).font_medium().text_color(t.muted).child(tr("{title} options", { title })))
+        .child(div().text_size(12).text_color(t.muted).child(tr("Only affects this layout."))))
       .child(this.rows(t, entries.map(([key, option]) => {
         const id = `st-opt-${key}`;
         const value = Object.hasOwn(active, key) ? active[key] : option.default;
         const availability = Object.hasOwn(unavailable, key) ? unavailable[key] : null;
         const blocked = availability?.blocked ?? {};
         const missing = [...new Set(Object.values(blocked).flat())].join(", ");
-        const description = [option.description, missing && `Requires mod: ${missing}.`].filter(Boolean).join(" ");
+        const description = [option.description && tr(option.description), missing && tr("Requires mod: {mods}.", { mods: missing })].filter(Boolean).join(" ");
         const isSwitch = option.kind === "switch";
         const choose = (value, cx) => change(key, () => isSwitch ? value === "on" : value, cx);
         if (isSwitch && !availability) {
           const control = this.toggle(t, id, value, (_e, cx) => change(key, (saved) => !(typeof saved === "boolean" ? saved : option.default), cx));
-          return this.row(t, option.label, description, control);
+          return this.row(t, tr(option.label), description, control);
         }
         const choices = isSwitch ? [{ value: "off", label: "Off" }, { value: "on", label: "On" }] : option.choices;
         const control = this.layoutOptionPicker(t, id, choices, availability ? availability.active : value, choose, blocked);
-        return this.row(t, option.label, description, control);
+        return this.row(t, tr(option.label), description, control);
       })));
   }
 
@@ -426,7 +426,7 @@ export default class Settings extends View {
             .id(`${id}-${index}`)
             .max_w(240)
             .truncate()
-            .tooltip(label)
+            .tooltip(tr(label))
             .px(12)
             .py(4)
             .rounded(6)
@@ -436,7 +436,7 @@ export default class Settings extends View {
             .when(enabled, (el) => el.cursor_pointer()
               .when(selected !== value, (el) => el.hover((s) => s.text_color(t.foreground)))
               .on_click((_e, cx) => choose(value, cx)))
-            .child(label);
+            .child(tr(label));
         }),
       );
   }
@@ -461,9 +461,17 @@ export default class Settings extends View {
             .when(current === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
             .when(current !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
             .on_click((_e, cx) => select(value, cx))
-            .child(label),
+            .child(tr(label)),
         ),
       );
+  }
+
+  // Every language with a catalog, by its flag and own name; a pick runs app.language.
+  languagePicker(t) {
+    const options = languages().map((l) => [l.code, `${l.flag} ${l.name}`]);
+    return this.segmented(t, "st-lang", options, language(), (code) => {
+      if (code !== language()) run("app.language", { code });
+    });
   }
 
   appearancePicker(t) {
@@ -601,7 +609,7 @@ export default class Settings extends View {
           .h(200)
           .p(4)
           .overflow_y_scrollbar()
-          .when(!q, (el) => el.child(item(`st-fd-${which}`, `Default (${def})`, def, (_e, cx) => choose(null, cx))))
+          .when(!q, (el) => el.child(item(`st-fd-${which}`, tr("Default ({font})", { font: def }), def, (_e, cx) => choose(null, cx))))
           .children(matches.map((f, i) => item(`st-fi-${which}-${i}`, f, f, (_e, cx) => choose(f, cx)))),
       );
   }
@@ -618,7 +626,7 @@ export default class Settings extends View {
       this.row(
         t,
         title,
-        own(which, family, def) ? "This layout sets its own; yours shows in the others." : null,
+        own(which, family, def) ? tr("This layout sets its own; yours shows in the others.") : null,
         h_flex()
           .max_w_full()
           .flex_wrap()
@@ -631,19 +639,19 @@ export default class Settings extends View {
     const typography = [
       this.row(
         t,
-        "Zoom",
-        "Everything: terminals, panels, text.",
+        tr("Zoom"),
+        tr("Everything: terminals, panels, text."),
         h_flex()
           .gap(8)
           .items_center()
           .child(this.stepper(t, "st-zoom", `${Math.round(s.zoom * 100)}%`, () => run("app.zoom_out"), () => run("app.zoom_in")))
-          .child(this.button(t, "st-zoom-reset", "Reset", () => run("app.zoom_reset"))),
+          .child(this.button(t, "st-zoom-reset", tr("Reset"), () => run("app.zoom_reset"))),
       ),
-      fontRow("font", "font_size", "Terminal font", s.font_family, DEFAULT_FONT, s.font_size),
+      fontRow("font", "font_size", tr("Terminal font"), s.font_family, DEFAULT_FONT, s.font_size),
       this.row(
         t,
-        "Terminal font weight",
-        own("font_weight", s.font_weight, 500) ? "This layout sets its own; yours shows in the others." : `Bold text is ${s.font_weight_bold ?? 700} (font_weight_bold in settings.json).`,
+        tr("Terminal font weight"),
+        own("font_weight", s.font_weight, 500) ? tr("This layout sets its own; yours shows in the others.") : tr("Bold text is {weight} (font_weight_bold in settings.json).", { weight: s.font_weight_bold ?? 700 }),
         this.stepper(t, "st-font_weight", `${s.font_weight}`, (_e, cx) => step("font_weight", s.font_weight, -100, 100, 900, cx), (_e, cx) => step("font_weight", s.font_weight, 100, 100, 900, cx)),
       ),
       ...[
@@ -653,23 +661,26 @@ export default class Settings extends View {
       ].map(([key, title, min, max, step]) => {
         const by = (d) => (_e, cx) => this.change((q) => (q[key] = Math.max(min, Math.min(max, Math.round(Math.round(((q[key] ?? s[key]) + d) / step) * step * 100) / 100))), cx);
         return this.row(
-          t, title,
-          own(key, s[key], 1) ? "This layout sets its own; yours shows in the others." : null,
+          t, tr(title),
+          own(key, s[key], 1) ? tr("This layout sets its own; yours shows in the others.") : null,
           this.stepper(t, `st-${key}`, `${Math.round(s[key] * 100)}%`, by(-step), by(step)),
         );
       }),
-      fontRow("ui_font", null, "Interface font", s.ui_font_family, DEFAULT_UI_FONT),
+      fontRow("ui_font", null, tr("Interface font"), s.ui_font_family, DEFAULT_UI_FONT),
     ];
     return v_flex()
       .w_full()
       .gap(26)
       .child(this.layoutPicker(t, cx))
-      .child(this.group(t, "Theme", [
-        this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t)),
-        this.row(t, "Dark", null, this.themePicker(t, false)),
-        this.row(t, "Light", null, this.themePicker(t, true)),
-      ], "For the layout you're in: each layout keeps its own light and dark theme."))
-      .child(this.group(t, "Size and fonts", typography));
+      .child(this.group(t, tr("Language"), [
+        this.row(t, tr("Language"), tr("The language menus, panels and dialogs show in."), this.languagePicker(t)),
+      ]))
+      .child(this.group(t, tr("Theme"), [
+        this.row(t, tr("Appearance"), tr("Light or dark, or as your system is now."), this.appearancePicker(t)),
+        this.row(t, tr("Dark"), null, this.themePicker(t, false)),
+        this.row(t, tr("Light"), null, this.themePicker(t, true)),
+      ], tr("For the layout you're in: each layout keeps its own light and dark theme.")))
+      .child(this.group(t, tr("Size and fonts"), typography));
   }
 
   keyboard(t) {
@@ -695,9 +706,9 @@ export default class Settings extends View {
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.change((p) => { p.option_as_alt = value; }, cx))
         .child(div().text_color(on ? t.accent : t.muted).child(on ? "◉" : "○"))
-        .child(div().text_size(13.5).text_color(t.foreground).child(label));
+        .child(div().text_size(13.5).text_color(t.foreground).child(tr(label)));
     });
-    return this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters.");
+    return this.group(t, tr("Option key"), rows, tr("Use Option for terminal shortcuts or to type accents and special characters."));
   }
 
   // Machines -------------------------------------------------------------
@@ -714,13 +725,13 @@ export default class Settings extends View {
           .split(/\r?\n/)
           .map((s) => s.replace(/\0/g, "").trim())
           .filter((s, i, all) => s && !["docker-desktop", "docker-desktop-data"].includes(s.toLowerCase()) && all.findIndex((d) => d.toLowerCase() === s.toLowerCase()) === i);
-      } catch (e) { this.wslListError = `Couldn't list WSL distros: ${String(e)}`; }
+      } catch (e) { this.wslListError = tr("Couldn't list WSL distros: {error}", { error: String(e) }); }
     }
     try {
       const r = await hc(["machine", "ls", "--json"]);
-      if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Couldn't read machines.");
+      if (r.code !== 0) throw new Error(r.stderr || r.stdout || tr("Couldn't read machines."));
       const list = JSON.parse(r.stdout).machines;
-      if (!Array.isArray(list)) throw new Error("Couldn't read machines.");
+      if (!Array.isArray(list)) throw new Error(tr("Couldn't read machines."));
       this.machineList = list.filter((m) => !m.temporary);
       this.machineError = null;
     } catch (e) {
@@ -745,10 +756,10 @@ export default class Settings extends View {
         const r = await hc(args);
         let payload = null;
         try { payload = JSON.parse(r.stdout || r.stderr); } catch {}
-        if (r.code !== 0) throw new Error(payload?.error?.message || (r.stderr || r.stdout || "It didn't work.").trim());
+        if (r.code !== 0) throw new Error(payload?.error?.message || (r.stderr || r.stdout || tr("It didn't work.")).trim());
         const message = action === "update"
-          ? `Updated ${machine}${payload?.version ? ` to hc ${payload.version}` : ""}; its terminals kept running.`
-          : action === "rename" ? `Renamed ${machine} to ${name.trim()}.` : `Removed ${machine}; its terminals keep running there.`;
+          ? (payload?.version ? tr("Updated {machine} to hc {version}; its terminals kept running.", { machine, version: payload.version }) : tr("Updated {machine}; its terminals kept running.", { machine }))
+          : action === "rename" ? tr("Renamed {machine} to {name}.", { machine, name: name.trim() }) : tr("Removed {machine}; its terminals keep running there.", { machine });
         if (action === "update") this.machineResults[machine] = { message, ok: true };
         else this.machineNotice = message;
       } catch (e) {
@@ -786,11 +797,11 @@ export default class Settings extends View {
     const color = ["connected", "online"].includes(m.state) ? t.ansi2 : ["connecting", "reconnecting"].includes(m.state) ? t.working : t.blocked;
     const result = this.machineResults[m.name];
     const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center();
-    if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child(busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…"));
+    if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child(busy === "update" ? tr("Updating…") : busy === "rename" ? tr("Renaming…") : tr("Removing…")));
     else {
-      if (this.olderCore(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx)));
+      if (this.olderCore(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, tr("Update"), (_e, cx) => this.machineAction(m.name, "update", cx)));
       for (const [action, label] of [["rename", "Rename"], ["rm", "Remove"]]) {
-        controls.child(this.button(t, `st-m-${action}-${m.name}`, label, (_e, cx) => {
+        controls.child(this.button(t, `st-m-${action}-${m.name}`, tr(label), (_e, cx) => {
           this.machineEdit = { machine: m.name, action, name: m.name };
           if (action === "rename") {
             this.renameInput.set_value(m.name);
@@ -807,34 +818,34 @@ export default class Settings extends View {
         .child(div().w(7).h(7).flex_none().rounded(4).bg(color))
         .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
           .child(div().text_size(13.5).text_color(t.foreground).child(m.name))
-          .child(div().text_size(12).line_height("17px").text_color(t.muted).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
+          .child(div().text_size(12).line_height("17px").text_color(t.muted).child(`${m.target ?? ""} · ${tr(state)} · ${m.version ? `hc ${m.version}` : tr("hc version unknown")}`)))
         .when(m.keeps_running_after_logout === false, el => el.child(div().id(`st-m-logout-${m.name}`)
-          .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
+          .text_color(t.blocked).cursor_pointer().tooltip(tr("Agents stop when you disconnect. Click for the fix."))
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
         .child(controls.flex_none()));
     if (m.state === "needs_login") {
       const command = `hc machine login ${m.name}`;
       row.child(v_flex().gap(5)
-        .child(div().text_size(12.5).text_color(t.blocked).child("needs a login: run"))
+        .child(div().text_size(12.5).text_color(t.blocked).child(tr("needs a login: run")))
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(command))
-          .child(this.button(t, `st-m-login-copy-${m.name}`, this.copiedLogin === command ? "Copied" : "Copy", (_e, cx) => {
+          .child(this.button(t, `st-m-login-copy-${m.name}`, this.copiedLogin === command ? tr("Copied") : tr("Copy"), (_e, cx) => {
             cx.write_to_clipboard(command);
             this.copiedLogin = command;
             cx.notify();
           }))));
     }
-    if (busy === "update") row.child(div().text_size(12.5).text_color(t.dim).child("Copying this computer's herdr-core. Its terminals keep running."));
+    if (busy === "update") row.child(div().text_size(12.5).text_color(t.dim).child(tr("Copying this computer's herdr-core. Its terminals keep running.")));
     if (edit && !busy) {
-      const cancel = this.button(t, `st-m-cancel-${m.name}`, "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
+      const cancel = this.button(t, `st-m-cancel-${m.name}`, tr("Cancel"), (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
       if (edit.action === "rm") row.child(v_flex().gap(8)
-        .child(div().text_size(12.5).text_color(t.muted).child(`Remove ${m.name}? Its terminals keep running there.`))
-        .child(h_flex().gap(6).child(cancel).child(this.button(t, `st-m-confirm-${m.name}`, "Remove machine", (_e, cx) => this.machineAction(m.name, "rm", cx)))));
+        .child(div().text_size(12.5).text_color(t.muted).child(tr("Remove {machine}? Its terminals keep running there.", { machine: m.name })))
+        .child(h_flex().gap(6).child(cancel).child(this.button(t, `st-m-confirm-${m.name}`, tr("Remove machine"), (_e, cx) => this.machineAction(m.name, "rm", cx)))));
       else row.child(v_flex().gap(6)
-        .child(div().text_size(12).text_color(t.dim).child("New name (addresses using the old name stop working)"))
+        .child(div().text_size(12).text_color(t.dim).child(tr("New name (addresses using the old name stop working)")))
         .child(h_flex().gap(6).items_center()
           .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
-          .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
+          .child(cancel).child(this.button(t, `st-m-save-${m.name}`, tr("Save"), (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
     if (result) row.child(div().text_size(12.5).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
     return row;
@@ -857,7 +868,7 @@ export default class Settings extends View {
 
   wslButton(t) {
     const open = this.picking === "wsl";
-    const label = this.person.wsl ? `${this.person.wsl} (WSL)` : "Windows";
+    const label = this.person.wsl ? `${this.person.wsl} (WSL)` : tr("Windows");
     const trigger = h_flex()
       .id("st-wsl-button")
       .min_w(140)
@@ -912,7 +923,7 @@ export default class Settings extends View {
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.selectWsl(value, cx))
-            .child(div().text_size(13).text_color(on ? t.foreground : t.muted).child(label))
+            .child(div().text_size(13).text_color(on ? t.foreground : t.muted).child(value === null ? tr(label) : label))
             .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)));
         }),
       );
@@ -925,7 +936,7 @@ export default class Settings extends View {
     const hasWsl = window()?.platform === "windows" && (this.wslDistros.length > 0 || Boolean(selectedWsl) || Boolean(activeWsl));
     const connected = Boolean(version);
     const pendingRestart = hasWsl && selectedWsl !== activeWsl;
-    const localAbout = `${activeWsl ? `WSL (${activeWsl}) · ` : ""}${connected || !hasWsl ? "Connected · " : ""}${version ? `hc ${version}` : "hc version unknown"}${pendingRestart ? ` · Restart to switch to ${selectedWsl ?? "Windows"}` : ""}`;
+    const localAbout = `${activeWsl ? `WSL (${activeWsl}) · ` : ""}${connected || !hasWsl ? `${tr("Connected")} · ` : ""}${version ? `hc ${version}` : tr("hc version unknown")}${pendingRestart ? ` · ${tr("Restart to switch to {target}", { target: selectedWsl ?? tr("Windows") })}` : ""}`;
     const restartBtn = div()
       .id("st-wsl-restart")
       .px(12)
@@ -938,7 +949,7 @@ export default class Settings extends View {
       .font_semibold()
       .hover((s) => s.opacity(0.9))
       .on_click(() => run("app.restart"))
-      .child("Restart");
+      .child(tr("Restart"));
     const statusDot = div().w(7).h(7).rounded(4).bg(t.ansi2);
     const localControl = hasWsl
       ? h_flex()
@@ -949,17 +960,17 @@ export default class Settings extends View {
           .when(connected, (el) => el.child(statusDot))
       : statusDot;
     const rows = [
-      this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
+      this.row(t, tr("This computer"), localAbout, localControl).id("st-local-machine"),
       ...(hasWsl && this.wslListError ? [this.row(t, "WSL", this.wslListError, div())] : []),
       ...(this.machineList ?? []).map((m) => this.machineRow(t, m, version)),
     ];
     const footer = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()
-      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
-      .when(this.machineList?.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
+      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child(tr("Reading machines…")))))
+      .when(this.machineList?.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child(tr("No other machines yet."))))
       .when(Boolean(this.machineError), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.machineError)))
       .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12).text_color(t.ansi2).child(this.machineNotice)))
-      .child(h_flex().child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
-    return this.group(t, "Machines", [...rows, footer], "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
+      .child(h_flex().child(this.button(t, "st-m-add", tr("Add a machine"), () => run("mod.open", { name: "machine-add" }))));
+    return this.group(t, tr("Machines"), [...rows, footer], tr("Your computers, reached over ssh. Their terminals keep running when you disconnect."));
   }
 
   // Alerts ---------------------------------------------------------------
@@ -967,17 +978,17 @@ export default class Settings extends View {
   alerts(t) {
     const sounds = this.person.sounds ?? {};
     const on = sounds.enabled !== false;
-    const file = (f) => (f ? f.split(/[\\/]/).pop() : "Herdr's sound");
-    return this.group(t, "Sounds", [
+    const file = (f) => (f ? f.split(/[\\/]/).pop() : tr("Herdr's sound"));
+    return this.group(t, tr("Sounds"), [
       this.row(
           t,
-          "Play sounds",
-          "When an agent needs you, and when one finishes while you're not looking. A note shows in the corner either way.",
+          tr("Play sounds"),
+          tr("When an agent needs you, and when one finishes while you're not looking. A note shows in the corner either way."),
           this.toggle(t, "st-sounds", on, (_e, cx) => this.change((p) => (p.sounds = { ...(p.sounds ?? {}), enabled: !on }), cx)),
       ),
-      this.row(t, "An agent needs you", file(sounds.blocked), this.button(t, "st-play-blocked", "Play", () => playSound("blocked"))),
-      this.row(t, "An agent finished", file(sounds.done), this.button(t, "st-play-done", "Play", () => playSound("done"))),
-    ], "Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3.");
+      this.row(t, tr("An agent needs you"), file(sounds.blocked), this.button(t, "st-play-blocked", tr("Play"), () => playSound("blocked"))),
+      this.row(t, tr("An agent finished"), file(sounds.done), this.button(t, "st-play-done", tr("Play"), () => playSound("done"))),
+    ], tr("Want your own sounds? Ask your agent to set sounds.done and sounds.blocked in settings.json to an MP3."));
   }
 
   // Updates --------------------------------------------------------------
@@ -994,73 +1005,73 @@ export default class Settings extends View {
     const asked = this.asked && Date.now() - this.asked < 3000;
     const current = !a.ready && !a.available && !c.ready;
     const result = u.checking ? null : u.checked
-      ? `${current ? `${asked ? "✓ " : ""}Up to date. ` : ""}Checked at ${at(u.checked)}.`
+      ? `${current ? `${asked ? "✓ " : ""}${tr("Up to date.")} ` : ""}${tr("Checked at {time}.", { time: at(u.checked) })}`
       : u.check_failed
-        ? "No successful check. Check your connection and try again."
-        : u.mode === "off" ? "Automatic checks are off." : "Checks for updates every hour.";
+        ? tr("No successful check. Check your connection and try again.")
+        : u.mode === "off" ? tr("Automatic checks are off.") : tr("Checks for updates every hour.");
     const check = u.checking
-      ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking…")
-      : this.button(t, "st-check-updates", "Check now", (_e, cx) => {
+      ? div().px(12).py(5).text_size(13).text_color(t.dim).child(tr("Checking…"))
+      : this.button(t, "st-check-updates", tr("Check now"), (_e, cx) => {
           this.asked = Date.now();
           run("app.check_updates");
           cx.notify();
         });
     const primary = (id, label, f) =>
       div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
-    const disabled = "Updates are turned off by HERDR_APP_NO_UPDATE.";
+    const disabled = tr("Updates are turned off by HERDR_APP_NO_UPDATE.");
     const ready = !u.off_because && a.updates && a.ready;
     const staged = !ready ? null : u.mode === "auto"
-      ? `${ready} is ready. It installs when you quit or restart.`
-      : `${ready} is ready. Restart to install it.`;
+      ? tr("{version} is ready. It installs when you quit or restart.", { version: ready })
+      : tr("{version} is ready. Restart to install it.", { version: ready });
     let app;
     if (u.off_because) {
       app = [disabled, null];
     } else if (!a.updates) {
-      app = ["This build updates with git.", null];
+      app = [tr("This build updates with git."), null];
     } else if (a.downloading) {
-      app = [a.available ? `Downloading ${a.available}…` : "Downloading…", null];
+      app = [a.available ? tr("Downloading {version}…", { version: a.available }) : tr("Downloading…"), null];
     } else if (a.available || a.error) {
       app = [
-        a.error ? `Download failed. ${a.error}` : `${a.available} is available.`,
-        a.available ? primary("st-app-download", a.error ? "Try again" : "Download", () => run("app.download_update")) : null,
+        a.error ? tr("Download failed. {error}", { error: a.error }) : tr("{version} is available.", { version: a.available }),
+        a.available ? primary("st-app-download", a.error ? tr("Try again") : tr("Download"), () => run("app.download_update")) : null,
       ];
     } else {
       app = [null, null];
     }
     const core = u.off_because
-      ? ["In-app core updates are off.", null]
+      ? [tr("In-app core updates are off."), null]
       : c.managed
-        ? [`Managed by ${c.managed}.${c.ready ? ` ${c.ready} is available.` : ""}`, null]
+        ? [`${tr("Managed by {manager}.", { manager: c.managed })}${c.ready ? ` ${tr("{version} is available.", { version: c.ready })}` : ""}`, null]
         : c.updating
-          ? ["Updating… your terminals keep running.", null]
+          ? [tr("Updating… your terminals keep running."), null]
           : c.error
-            ? [`The update failed: ${c.error}`, primary("st-core-retry", "Try again", () => run("app.update_core"))]
+            ? [tr("The update failed: {error}", { error: c.error }), primary("st-core-retry", tr("Try again"), () => run("app.update_core"))]
             : c.ready
-              ? [`${c.ready} is available. Your terminals keep running through the update.`, primary("st-core-update", "Update herdr-core", () => run("app.update_core"))]
+              ? [tr("{version} is available. Your terminals keep running through the update.", { version: c.ready }), primary("st-core-update", tr("Update herdr-core"), () => run("app.update_core"))]
               : checks
                 ? [null, null]
-                : ["This build does not check for new core releases.", null];
+                : [tr("This build does not check for new core releases."), null];
 
     const descriptions = {
-      auto: "Checks hourly and installs downloaded updates when you quit or restart.",
-      notify: "Checks hourly. You choose when to download and restart.",
-      off: "Checks only when you choose Check now.",
+      auto: tr("Checks hourly and installs downloaded updates when you quit or restart."),
+      notify: tr("Checks hourly. You choose when to download and restart."),
+      off: tr("Checks only when you choose Check now."),
     };
     return v_flex().w_full().gap(26)
-      .when(checks, (el) => el.child(this.group(t, "Update mode", [
-        this.row(t, "App updates", descriptions[u.mode], this.segmented(t, "st-updates", [
+      .when(checks, (el) => el.child(this.group(t, tr("Update mode"), [
+        this.row(t, tr("App updates"), descriptions[u.mode], this.segmented(t, "st-updates", [
           ["auto", "Automatic"], ["notify", "Notify only"], ["off", "Off"],
         ], u.mode, (value, cx) => this.change((p) => {
           if (value === "auto") delete p.updates;
           else p.updates = value;
         }, cx))),
-        this.row(t, "Check for updates", result, check),
+        this.row(t, tr("Check for updates"), result, check),
       ])))
       .child(this.group(t, "Herdr", [
         this.row(t, `Herdr ${a.version}`, [app[0], staged].filter(Boolean).join(" "), h_flex().max_w_full().flex_wrap().gap(8)
-          .child(this.button(t, "st-whats-new", "What's new", () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
+          .child(this.button(t, "st-whats-new", tr("What's new"), () => { closeOverlay(props()?.overlay); run("app.whats_new"); }))
           .when(Boolean(app[1]), (el) => el.child(app[1]))
-          .when(Boolean(ready), (el) => el.child(primary("st-app-update", "Restart to update", () => run("app.update"))))),
+          .when(Boolean(ready), (el) => el.child(primary("st-app-update", tr("Restart to update"), () => run("app.update"))))),
       ]))
       .child(this.group(t, "herdr-core", [
         this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
@@ -1099,12 +1110,12 @@ export default class Settings extends View {
     const s = telemetry();
     const on = s ? s.setting : this.person.telemetry !== false;
     const at = (secs) => new Date(secs * 1000).toLocaleString();
-    const why = s?.off_because ? `Off for now: ${s.off_because} is set where Herdr started.` : null;
+    const why = s?.off_because ? tr("Off for now: {variable} is set where Herdr started.", { variable: s.off_because }) : null;
     const rows = [
       this.row(
           t,
-          "Share anonymous usage data",
-          why ?? "Once a day: which agents and features you use, how many spaces and tabs, your system and Herdr's version. Never what's in your terminals, never names of files, folders or projects.",
+          tr("Share anonymous usage data"),
+          why ?? tr("Once a day: which agents and features you use, how many spaces and tabs, your system and Herdr's version. Never what's in your terminals, never names of files, folders or projects."),
           this.toggle(t, "st-telemetry", on, (_e, cx) =>
             this.change((p) => {
               if (on) p.telemetry = false;
@@ -1114,20 +1125,20 @@ export default class Settings extends View {
       ),
       this.row(
           t,
-          "What we send",
-          s && !s.sends ? "This build never sends: it's built from source. You can still see what a release would send." : "Exactly what leaves your computer, word for word.",
-          this.button(t, "st-telemetry-show", this.showData ? "Hide" : "Show", (_e, cx) => {
+          tr("What we send"),
+          s && !s.sends ? tr("This build never sends: it's built from source. You can still see what a release would send.") : tr("Exactly what leaves your computer, word for word."),
+          this.button(t, "st-telemetry-show", this.showData ? tr("Hide") : tr("Show"), (_e, cx) => {
             this.showData = !this.showData;
             cx.notify();
           }),
       ),
     ];
-    if (!this.showData) return this.group(t, "Usage data", rows);
-    if (!s?.enabled) return this.group(t, "Usage data", rows, "Nothing is collected or sent while it's off.");
-    rows.push(...s.queued.map((r, i) => this.report(t, `st-tq-${i}`, `Waiting to send: ${r.day}`, "Sent as is, soon.", r)));
-    if (s.draft) rows.push(this.report(t, "st-td", "Today so far", "A draft: it changes until the day ends (UTC), then goes out once.", s.draft));
-    if (s.last_sent) rows.push(this.report(t, "st-tl", `Last sent: ${s.last_sent.report.day}`, `Sent ${at(s.last_sent.at)}.`, s.last_sent.report));
-    return this.group(t, "Usage data", rows);
+    if (!this.showData) return this.group(t, tr("Usage data"), rows);
+    if (!s?.enabled) return this.group(t, tr("Usage data"), rows, tr("Nothing is collected or sent while it's off."));
+    rows.push(...s.queued.map((r, i) => this.report(t, `st-tq-${i}`, tr("Waiting to send: {day}", { day: r.day }), tr("Sent as is, soon."), r)));
+    if (s.draft) rows.push(this.report(t, "st-td", tr("Today so far"), tr("A draft: it changes until the day ends (UTC), then goes out once."), s.draft));
+    if (s.last_sent) rows.push(this.report(t, "st-tl", tr("Last sent: {day}", { day: s.last_sent.report.day }), tr("Sent {time}.", { time: at(s.last_sent.at) }), s.last_sent.report));
+    return this.group(t, tr("Usage data"), rows);
   }
 
   // ----------------------------------------------------------------------
@@ -1143,7 +1154,7 @@ export default class Settings extends View {
       .min_h_full()
       .p(10)
       .gap(2)
-      .child(div().px(10).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child("Settings"))
+      .child(div().px(10).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child(tr("Settings")))
       .children(
         SECTIONS.map((s) => {
           const on = s.id === this.section;
@@ -1166,7 +1177,7 @@ export default class Settings extends View {
               cx.notify();
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
-            .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(s.title))
+            .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(tr(s.title)))
             .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
         }),
       );
@@ -1211,7 +1222,7 @@ export default class Settings extends View {
         .border_color(t.border)
         .overflow_y_scrollbar()
         .child(nav.child(div().flex_1()).child(
-          this.button(t, "st-feedback", "Send feedback", () => { closeOverlay(props()?.overlay); run("app.feedback"); }).whitespace_nowrap(),
+          this.button(t, "st-feedback", tr("Send feedback"), () => { closeOverlay(props()?.overlay); run("app.feedback"); }).whitespace_nowrap(),
         )))
       .child(
         // A bar that always shows: the pages are taller than the dialog and

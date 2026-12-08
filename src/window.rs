@@ -725,7 +725,8 @@ impl AppWindow {
         w.publish_layout_options();
         w.show_layout_notes(window, cx);
         if let Some((n, gone)) = missing {
-            let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Herdr instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
+            let say = |text: &str| crate::i18n::translate_in(&crate::i18n::current(), text, json!({ "n": n, "missing": gone.join(", ") }).as_object());
+            let note = json!({ "title": say("{n} needs mods that aren't here"), "body": say("Showing Herdr instead. Missing: {missing}. Your {n} layout file is still there."), "level": "info", "timeout": 12000 });
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
         }
 
@@ -1406,7 +1407,8 @@ impl AppWindow {
     /// What installing layouts kept of the person's own, as toasts.
     fn show_layout_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for clone in mods::take_sync_notes() {
-            let n = json!({ "title": format!("Your edits are in {clone}"), "body": "Herdr's own layouts and mods can't be changed: clone one to make it yours.", "level": "info", "timeout": 12000 });
+            let n = json!({ "title": crate::i18n::translate_in(&crate::i18n::current(), "Your edits are in {clone}", json!({ "clone": clone }).as_object()),
+                "body": crate::i18n::tr("Herdr's own layouts and mods can't be changed: clone one to make it yours."), "level": "info", "timeout": 12000 });
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": n }), window, cx);
         }
     }
@@ -3415,8 +3417,9 @@ impl AppWindow {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
                     let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
-                    let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(p, &home()), p.tabs.len(), panes);
-                    self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
+                    let detail = crate::i18n::translate_in(&crate::i18n::current(), "{name} \u{2014} {tabs} tabs, {terminals} terminals",
+                        json!({ "name": self.model.space_name(p, &home()), "tabs": p.tabs.len(), "terminals": panes }).as_object());
+                    self.confirm(&crate::i18n::tr("Close space?"), &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
                 let addrs = self.model.remove_space(&id);

@@ -481,6 +481,13 @@ layout's look and a block can differ:
   `theme()` below), for terminals and panels alike: overrides apply in
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
   writing hex when a layout should work light and dark.
+- Words: settings.json `language` (`app.language {code}`) picks the
+  language. A mod shows its words through `tr("English text", values?)`
+  from `herdr`: the catalog for the language (`defaults/i18n/<code>.json`,
+  then `i18n/<code>.json` here, which adds or overrides texts and can add a
+  language: `{ "name", "flag", "texts": { "English": "..." } }`) maps the
+  exact English text; `{name}` placeholders are filled from `values`.
+  Missing texts show in English. Call it while rendering, not once.
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. Herdr ships
@@ -891,7 +898,7 @@ The main ones:
   (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
   `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
-  `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
+  `app.theme {name}`, `app.language {code}` (`en`, `ko`, or a language with `i18n/<code>.json`), `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
   `app.update` (restart into a downloaded update),
   `app.restart` (save layout documents and restart without requiring an update;
   terminals keep running).
