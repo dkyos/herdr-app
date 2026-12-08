@@ -14,6 +14,9 @@ for m in sheet-side-tabs claude-sessions; do
   [ -f "$here/mods/$m/sessions.py" ] && cp "$here/mods/$m/sessions.py" "$app/mods/$m/"
 done
 cp "$here/layouts/main-tabs.json" "$app/layouts/"
+# The personal mods' words in other languages (the app's own catalogs ship with it).
+mkdir -p "$app/i18n"
+cp "$here/i18n/"*.json "$app/i18n/"
 echo "Copied the layout and mods to $app"
 
 # The Claude usage reading: Claude Code gives rate_limits only to its status line.

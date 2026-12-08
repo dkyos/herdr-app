@@ -16,6 +16,10 @@ It copies the layout and both mods into `~/.config/herdr-app`, switches Herdr to
 
 `ctrl-shift-l` switches between layouts. After editing the copy in `~/.config/herdr-app`, copy it back here and commit.
 
+## Language
+
+The app's words come from `defaults/i18n/<code>.json` (Korean ships with the fork); `i18n/ko.json` here holds the personal mods' words and `install.sh` copies it to `~/.config/herdr-app/i18n/`. Pick a language with the flag at the right of the tab row, in Settings → Look, or `herdr-app do app.language '{"code":"ko"}'`.
+
 ## Claude usage in the sidebar
 
 Claude Code gives its plan limits (`rate_limits`) only to its status line, after a reply, and only with a subscription login (not an API key). `install.sh` makes `~/.claude/herdr-usage-statusline.sh` (from `claude/usage-statusline.sh`) the status line: it keeps the latest reading in `~/.cache/claude-usage/usage.json`, which the sidebar reads every 20 seconds, then runs the status line you had before (its command is kept in `~/.cache/claude-usage/next-command`; the old settings in `~/.claude/settings.json.before-herdr-usage`). It uses `jq` when there is one, else the system `python3`. A status line script that already writes `~/.cache/claude-usage/usage.json` is left alone.

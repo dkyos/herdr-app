@@ -6,7 +6,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, window } from "herdr";
+import { exec, window, tr } from "herdr";
 
 const READ = ["-c", 'cat "$HOME/.cache/claude-usage/usage.json"'];
 const WINDOWS = [
@@ -14,6 +14,7 @@ const WINDOWS = [
   { key: "seven_day", label: "Weekly", short: "7d" },
 ];
 
+// English day names are catalog keys; clock() translates them.
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const pad = (n) => String(n).padStart(2, "0");
 
@@ -21,9 +22,9 @@ const pad = (n) => String(n).padStart(2, "0");
 function until(sec) {
   const s = Math.max(0, sec - Date.now() / 1000);
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.ceil((s % 3600) / 60);
-  if (d > 0) return `in ${d}d ${h}h`;
-  if (h > 0) return `in ${h}h ${m === 60 ? 0 : m}m`;
-  return `in ${m}m`;
+  if (d > 0) return tr("in {d}d {h}h", { d, h });
+  if (h > 0) return tr("in {h}h {m}m", { h, m: m === 60 ? 0 : m });
+  return tr("in {m}m", { m });
 }
 
 // Today's resets by time only; later ones with their day ("Wed 12/9 17:00").
@@ -31,15 +32,15 @@ function clock(sec) {
   const d = new Date(sec * 1000);
   const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   if (d.toDateString() === new Date().toDateString()) return time;
-  return `${DAYS[d.getDay()]} ${d.getMonth() + 1}/${d.getDate()} ${time}`;
+  return `${tr(DAYS[d.getDay()])} ${d.getMonth() + 1}/${d.getDate()} ${time}`;
 }
 
 function ago(sec) {
   const s = Math.max(0, Date.now() / 1000 - sec);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
+  if (s < 60) return tr("just now");
+  if (s < 3600) return tr("{n}m ago", { n: Math.floor(s / 60) });
+  if (s < 86400) return tr("{n}h ago", { n: Math.floor(s / 3600) });
+  return tr("{n}d ago", { n: Math.floor(s / 86400) });
 }
 
 export class UsageMeter {
@@ -79,23 +80,24 @@ export class UsageMeter {
 
   // Ink stays in text colors; the bar alone turns amber, then red, and the label says so.
   tone(t, used) {
-    if (used >= 90) return { bar: t.ansi1 ?? t.blocked, note: "almost out" };
-    if (used >= 70) return { bar: t.ansi3 ?? t.working, note: "running low" };
+    if (used >= 90) return { bar: t.ansi1 ?? t.blocked, note: tr("almost out") };
+    if (used >= 70) return { bar: t.ansi3 ?? t.working, note: tr("running low") };
     return { bar: t.accent, note: null };
   }
 
   row(t, w) {
     const left = Math.round(100 - w.used);
     const { bar, note } = this.tone(t, w.used);
-    const when = w.reset ? "reset · waiting for the next reply"
-      : typeof w.resetsAt === "number" ? `resets ${clock(w.resetsAt)} · ${until(w.resetsAt)}` : "";
+    const label = tr(w.label);
+    const when = w.reset ? tr("reset · waiting for the next reply")
+      : typeof w.resetsAt === "number" ? tr("resets {time} · {left}", { time: clock(w.resetsAt), left: until(w.resetsAt) }) : "";
     return v_flex().gap(4).id(`usage-${w.key}`)
-      .tooltip(`${w.label} limit: ${w.used.toFixed(1)}% used, ${left}% left`)
+      .tooltip(tr("{label} limit: {used}% used, {left}% left", { label, used: w.used.toFixed(1), left }))
       .child(h_flex().items_center().justify_between().text_size(12)
-        .child(div().text_color(t.muted).child(w.label))
+        .child(div().text_color(t.muted).child(label))
         .child(h_flex().gap(6).items_center()
           .when(Boolean(note), el => el.child(div().text_size(11).text_color(t.dim).child(note)))
-          .child(div().text_color(t.foreground).child(`${left}% left`))))
+          .child(div().text_color(t.foreground).child(tr("{n}% left", { n: left })))))
       .child(div().h(4).w_full().rounded(2).bg(t.hover)
         .child(div().h_full().rounded(2).bg(bar).w(`${Math.max(w.used > 0 ? 2 : 0, w.used)}%`)))
       .when(Boolean(when), el => el.child(div().text_size(11).text_color(t.dim).truncate().child(when)));
@@ -109,16 +111,16 @@ export class UsageMeter {
       const worst = rows.reduce((a, b) => (b.used > a.used ? b : a));
       return h_flex().id("usage-narrow").h(24).flex_none().justify_center().items_center()
         .text_size(10.5).text_color(t.dim)
-        .tooltip(rows.map(w => `${w.label}: ${Math.round(100 - w.used)}% left`).join(" · "))
+        .tooltip(rows.map(w => tr("{label}: {n}% left", { label: tr(w.label), n: Math.round(100 - w.used) })).join(" · "))
         .child(`${worst.short} ${Math.round(worst.used)}%`);
     }
     const head = h_flex().items_center().justify_between().text_size(11.5).font_medium().text_color(t.dim)
-      .child("Claude usage")
+      .child(tr("Claude usage"))
       .when(Boolean(this.reading?.at), el => el.child(div().font_normal().text_size(11).child(ago(this.reading.at))));
     const body = rows.length ? rows.map(w => this.row(t, w))
       : [div().text_size(11.5).line_height("16px").text_color(t.dim)
-        .child(this.reading ? "No limit is reported right now."
-          : "No reading yet. Run personal/install.sh from the herdr-app fork, then send Claude Code a message.")];
+        .child(this.reading ? tr("No limit is reported right now.")
+          : tr("No reading yet. Run personal/install.sh from the herdr-app fork, then send Claude Code a message."))];
     return v_flex().flex_none().gap(8).mx(8).px(8).pt(10).pb(10).border_t(1).border_color(t.border)
       .child(head).children(body);
   }
