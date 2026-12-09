@@ -5,19 +5,21 @@
 // conversation; an open one jumps to its tab, a closed one resumes in a new tab. Cleanup
 // picks several (or everything older than 30 days) for the Trash; open ones never go.
 // `sessions.py` (next to this file) reads the files. Insights (insights.js) shows activity,
-// the change from the span before, and the plan limits' pace.
+// the change from the span before, and the plan limits' pace. Setup (setup.js, config.py)
+// shows Claude Code's settings, plugins, hooks, skills and MCP servers with what looks wrong.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { exec, appHome, props, run, theme, notify, checking, window, panes, tr, language } from "herdr";
+import { exec, appHome, home, props, run, theme, notify, checking, window, panes, tr, language } from "herdr";
 import { insightsView } from "./insights.js";
+import { setupView, findingText } from "./setup.js";
 
 const PY = "/usr/bin/python3";
-const script = () => `${appHome()}/mods/claude-sessions/sessions.py`;
+const script = (name = "sessions.py") => `${appHome()}/mods/claude-sessions/${name}`;
 const PAGE = 60; // messages shown at first; "Show earlier" adds more
 
-async function helper(args, timeout = 60000) {
-  const r = await exec(PY, ["-I", script(), ...args], { timeout });
+async function helper(args, timeout = 60000, name = "sessions.py") {
+  const r = await exec(PY, ["-I", script(name), ...args], { timeout });
   let out = null;
   try { out = JSON.parse(r.stdout || r.stderr); } catch {}
   if (r.code !== 0 || out?.error) throw new Error(out?.error || r.stderr.trim() || `sessions.py exited ${r.code}`);
@@ -88,7 +90,12 @@ export default class ClaudeSessions extends View {
     this.shown = PAGE;
     this.confirming = null;
     this.busy = false;
-    this.view = props()?.view === "insights" ? "insights" : "sessions";
+    this.view = ["insights", "setup"].includes(props()?.view) ? props().view : "sessions";
+    this.config = null;
+    this.configError = null;
+    this.configLoading = false;
+    this.configBusy = false;
+    this.configConfirm = null; // the change waiting for Apply
     this.range = Number.isInteger(props()?.range) ? props().range : 30;
     this.grain = props()?.grain ?? "daily";
     this.stats = null;
@@ -97,6 +104,7 @@ export default class ClaudeSessions extends View {
     if (checking()) { this.loading = false; return; }
     this.refresh(cx);
     if (this.view === "insights") this.loadStats(cx);
+    if (this.view === "setup") this.loadConfig(cx);
     // State can't be made while rendering: a timer notices the language change.
     cx.timer.every(1000, (cx) => { if (language() !== this.lang) { this.makeInputs(); cx.notify(); } });
     // Cheap (summaries are cached): keeps live status and new sessions current.
@@ -153,6 +161,59 @@ export default class ClaudeSessions extends View {
     this.input.on("submit", (_e, cx) => this.searchContent(cx));
     this.noteInput = InputState.new({ placeholder: tr("A note for this session (only here)…"), value: this.meta[this.selected]?.note ?? "" });
     this.noteInput.on("change", (_e, cx) => this.setMeta(this.selected, { note: this.noteInput.value() }, cx));
+  }
+
+  loadConfig(cx) {
+    this.configLoading = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.config = await helper(["show"], 120000, "config.py");
+        this.configError = null;
+      } catch (e) {
+        this.configError = String(e.message ?? e);
+      }
+      this.configLoading = false;
+      cx.notify();
+    });
+  }
+
+  // A change config.py makes (it backs the file up first), then the setup read again.
+  configChange(args, cx) {
+    this.configBusy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await helper(args, 30000, "config.py");
+        const where = r.backup ?? r.backups?.[0];
+        notify({ title: tr("Claude Code setup changed"), body: where ? tr("Backup: {path}", { path: where }) : "" });
+      } catch (e) {
+        notify({ title: tr("Couldn't change the setup"), body: String(e.message ?? e) });
+      }
+      this.configBusy = false;
+      this.configConfirm = null;
+      this.loadConfig(cx);
+    });
+  }
+
+  openFile(path) {
+    exec("/usr/bin/open", [path]).catch(() => {});
+  }
+
+  // Claude Code in a new tab, asked to review the setup with what this view found. It
+  // proposes; it changes nothing until the person says so.
+  reviewSetup() {
+    const c = this.config;
+    if (!c) return;
+    const lines = c.findings.map((f) => `- [${f.level}] ${findingText(f)}`).join("\n") || "- (none)";
+    const plugins = c.plugins.map((p) => `${p.key} (${p.enabled ? "on" : "off"}, ~${p.tokens} tokens, used ${p.used30}/30d, ${p.used} total)`).join("; ");
+    const prompt = [
+      "Review my Claude Code setup and suggest improvements: ~/.claude/settings.json and settings.local.json, ~/.claude/CLAUDE.md, my skills, commands and agents in ~/.claude, plugins, hooks and MCP servers.",
+      `Herdr's checks found:\n${lines}`,
+      `Plugins: ${plugins || "none"}. About ${c.cost.total} tokens load before every conversation (CLAUDE.md ${c.cost.memory}, skills ${c.cost.skills}, agents ${c.cost.agents}).`,
+      "Look at the files yourself, explain each suggestion and its trade-off, most valuable first. Change nothing until I approve that change. Never open credential files (.credentials*, *.key, ~/.ssh, .env) and read only mcpServers from ~/.claude.json.",
+    ].join("\n\n");
+    run("tab.new", { name: tr("Claude setup review"), folder: home(), argv: ["claude", prompt] });
   }
 
   searchContent(cx) {
@@ -223,6 +284,7 @@ export default class ClaudeSessions extends View {
   setView(view, cx) {
     this.view = view;
     if (view === "insights") this.loadStats(cx);
+    if (view === "setup") this.loadConfig(cx);
     cx.notify();
   }
 
@@ -630,9 +692,10 @@ export default class ClaudeSessions extends View {
       .child(h_flex().flex_none().px(12).py(8).gap(6).items_center().border_b_1().border_color(t.border)
         .child(div().text_size(15).font_semibold().mr(8).child("Claude Code"))
         .child(tab("sessions", tr("Sessions")))
-        .child(tab("insights", tr("Insights"))))
-      .child(this.view === "insights"
-        ? insightsView(this, t)
+        .child(tab("insights", tr("Insights")))
+        .child(tab("setup", tr("Setup"))))
+      .child(this.view === "insights" ? insightsView(this, t)
+        : this.view === "setup" ? setupView(this, t)
         : h_flex().flex_1().min_h(0).child(this.list(t)).child(this.detailView(t)));
   }
 }

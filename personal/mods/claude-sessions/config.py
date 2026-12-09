@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""Claude Code's setup on this Mac, for the Setup view of claude-sessions.
+
+  config.py show                 settings, CLAUDE.md, plugins, hooks, skills, commands, agents,
+                                 MCP servers and permissions, with how often each was used and
+                                 what looks wrong (JSON)
+  config.py plugin <key> on|off  turn a plugin on or off in ~/.claude/settings.json
+  config.py hooks-off <id>...    take hooks out of their settings file (kept, to turn back on)
+  config.py hooks-on <id>...     put hooks taken out back
+
+Every change backs the file up first (~/.cache/herdr-claude-sessions/backups/). Secrets stay
+put: credential files are never opened, ~/.claude.json is read for its MCP servers only, and
+env and header values are never printed (only their names).
+"""
+
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+CLAUDE = os.path.join(HOME, ".claude")
+USER_SETTINGS = os.path.join(CLAUDE, "settings.json")
+LOCAL_SETTINGS = os.path.join(CLAUDE, "settings.local.json")
+MANAGED = "/Library/Application Support/ClaudeCode/managed-settings.json"
+STATE = os.path.join(HOME, ".cache", "herdr-claude-sessions")
+STASH = os.path.join(STATE, "disabled-hooks.json")
+BACKUPS = os.path.join(STATE, "backups")
+DAY = 86400
+TOOL_EVENTS = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"}
+SECRETISH = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE", re.I)
+# A path a hook command runs: absolute, ~/ or the plugin's root.
+SCRIPT = re.compile(r"""(?:\$\{?[A-Z_]+\}?|~|(?<![\w.])/)[^\s'";|&()<>]*/[^\s'";|&()<>]+""")
+VARIABLE = re.compile(r"\$\{?([A-Z_]+)\}?")
+COMMAND_NAME = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def tokens(text):
+    """About how many tokens a text costs: ~4 characters each in English, ~1 per Korean or
+    other non-ASCII character."""
+    text = text or ""
+    ascii_chars = sum(1 for c in text if ord(c) < 128)
+    return round(ascii_chars / 4 + (len(text) - ascii_chars) * 0.9)
+
+
+def front_matter(path):
+    """name and description from a Markdown file's --- front matter (folded values too)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read(20000)
+    except OSError:
+        return {}
+    if not text.startswith("---"):
+        return {}
+    end = text.find("\n---", 3)
+    if end < 0:
+        return {}
+    out, key, folded = {}, None, []
+    for line in text[3:end].splitlines():
+        m = re.match(r"^([A-Za-z_-]+):\s*(.*)$", line)
+        if m and not line.startswith((" ", "\t")):
+            if key and folded:
+                out[key] = " ".join(folded)
+            key, value = m.group(1), m.group(2).strip()
+            folded = []
+            if value in (">", "|", ">-", "|-", ">+", "|+", ""):
+                out[key] = ""
+            else:
+                out[key] = value.strip("'\"")
+                key = None
+        elif key and line.strip():
+            folded.append(line.strip())
+    if key and folded:
+        out[key] = " ".join(folded)
+    return out
+
+
+def dir_size(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def live_folders():
+    """Folders of the Claude Code sessions open now: their project settings count too."""
+    folders = set()
+    for path in glob.glob(os.path.join(CLAUDE, "sessions", "*.json")):
+        d = read_json(path)
+        if isinstance(d, dict) and d.get("cwd"):
+            try:
+                os.kill(int(d.get("pid")), 0)
+            except (OSError, TypeError, ValueError):
+                continue
+            folders.add(d["cwd"])
+    return sorted(folders)
+
+
+def short(path):
+    return "~" + path[len(HOME):] if path.startswith(HOME + os.sep) else path
+
+
+# ---- What was used, from the session files ------------------------------------------------
+
+def used_counts():
+    """{kind: {name: {"n", "n30", "last"}}} for skills, agents, commands and MCP servers."""
+    since = time.time() - 30 * DAY
+    out = {"skill": {}, "agent": {}, "command": {}, "mcp": {}}
+
+    def bump(kind, name, at):
+        e = out[kind].setdefault(name, {"n": 0, "n30": 0, "last": None})
+        e["n"] += 1
+        if at:
+            if at >= since:
+                e["n30"] += 1
+            if not e["last"] or at > e["last"]:
+                e["last"] = at
+
+    files = glob.glob(os.path.join(CLAUDE, "projects", "*", "*.jsonl")) + \
+        glob.glob(os.path.join(CLAUDE, "projects", "*", "*", "subagents", "*.jsonl"))
+    for path in files:
+        try:
+            f = open(path, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with f:
+            for line in f:
+                if '"Skill"' not in line and "mcp__" not in line and "subagent_type" not in line and "<command-name>" not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                at = None
+                ts = d.get("timestamp")
+                if isinstance(ts, str):
+                    try:
+                        at = time.mktime(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+                    except ValueError:
+                        at = None
+                content = (d.get("message") or {}).get("content")
+                if d.get("type") == "user":
+                    text = content if isinstance(content, str) else " ".join(
+                        b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+                    for m in COMMAND_NAME.finditer(text or ""):
+                        bump("command", m.group(1), at)
+                    continue
+                if not isinstance(content, list):
+                    continue
+                for b in content:
+                    if not isinstance(b, dict) or b.get("type") != "tool_use":
+                        continue
+                    name, args = b.get("name") or "", b.get("input") or {}
+                    if name == "Skill" and args.get("skill"):
+                        bump("skill", str(args["skill"]).lstrip("/"), at)
+                    elif name in ("Agent", "Task") and args.get("subagent_type"):
+                        bump("agent", str(args["subagent_type"]), at)
+                    elif name.startswith("mcp__"):
+                        bump("mcp", name.split("__")[1], at)
+    return out
+
+
+def usage_of(counts, kind, *names):
+    n = n30 = 0
+    last = None
+    for name in names:
+        e = counts[kind].get(name)
+        if e:
+            n += e["n"]
+            n30 += e["n30"]
+            if e["last"] and (not last or e["last"] > last):
+                last = e["last"]
+    return {"used": n, "used30": n30, "lastUsed": last}
+
+
+# ---- Inventory ----------------------------------------------------------------------------
+
+def settings_files(folders):
+    files = [("user", USER_SETTINGS), ("local", LOCAL_SETTINGS)]
+    for folder in folders:
+        files.append(("project", os.path.join(folder, ".claude", "settings.json")))
+        files.append(("projectLocal", os.path.join(folder, ".claude", "settings.local.json")))
+    if os.path.exists(MANAGED):
+        files.append(("managed", MANAGED))
+    return files
+
+
+def memory_files(folders):
+    files = [("user", os.path.join(CLAUDE, "CLAUDE.md"))]
+    for folder in folders:
+        files.append(("project", os.path.join(folder, "CLAUDE.md")))
+        files.append(("project", os.path.join(folder, ".claude", "CLAUDE.md")))
+        files.append(("projectLocal", os.path.join(folder, "CLAUDE.local.md")))
+    out = []
+    for scope, path in files:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            continue
+        out.append({"scope": scope, "path": path, "short": short(path), "size": len(text.encode()),
+                    "lines": text.count("\n") + 1, "tokens": tokens(text)})
+    return out
+
+
+def markdown_items(folder, kind, source, prefix=""):
+    """Skills (folder/<name>/SKILL.md), commands or agents (folder/*.md)."""
+    items = []
+    paths = glob.glob(os.path.join(folder, "*", "SKILL.md")) if kind == "skill" else glob.glob(os.path.join(folder, "*.md"))
+    for path in sorted(paths):
+        meta = front_matter(path)
+        base = os.path.basename(os.path.dirname(path)) if kind == "skill" else os.path.splitext(os.path.basename(path))[0]
+        name = meta.get("name") or base
+        description = meta.get("description") or ""
+        items.append({"kind": kind, "name": name, "id": prefix + name, "source": source, "path": path,
+                      "description": description[:400], "tokens": tokens(f"{name}: {description}")})
+    return items
+
+
+def plugins(settings, counts):
+    installed = (read_json(os.path.join(CLAUDE, "plugins", "installed_plugins.json")) or {}).get("plugins") or {}
+    markets = read_json(os.path.join(CLAUDE, "plugins", "known_marketplaces.json")) or {}
+    enabled = settings.get("enabledPlugins") or {}
+    out, items, hooks, servers = [], [], [], []
+    for key in sorted(set(installed) | set(enabled)):
+        name, _, market = key.partition("@")
+        entry = (installed.get(key) or [{}])[0]
+        root = entry.get("installPath") or ""
+        on = bool(enabled.get(key))
+        own = []
+        if root and os.path.isdir(root):
+            own += markdown_items(os.path.join(root, "skills"), "skill", key, f"{name}:")
+            own += markdown_items(os.path.join(root, "commands"), "command", key, f"{name}:")
+            own += markdown_items(os.path.join(root, "agents"), "agent", key, f"{name}:")
+            hook_file = os.path.join(root, "hooks", "hooks.json")
+            data = read_json(hook_file)
+            if isinstance(data, dict):
+                hooks += hook_entries(data.get("hooks", data), f"plugin:{key}", hook_file, root, editable=False, active=on)
+            mcp = read_json(os.path.join(root, ".mcp.json"))
+            if isinstance(mcp, dict):
+                for server, spec in (mcp.get("mcpServers", mcp) or {}).items():
+                    if isinstance(spec, dict):
+                        servers.append(server_entry(server, spec, f"plugin:{key}", active=on))
+        for it in own:
+            it["active"] = on
+            it.update(usage_of(counts, it["kind"], it["id"], it["name"]) if it["kind"] != "command"
+                      else usage_of(counts, "command", it["id"], it["name"]))
+        items += own
+        used = sum(i["used"] for i in own)
+        used30 = sum(i["used30"] for i in own)
+        last = max([i["lastUsed"] for i in own if i["lastUsed"]] or [None], key=lambda x: x or 0)
+        # Versions in the cache other than the one in use.
+        old = []
+        version_dir = os.path.dirname(root) if root else ""
+        if version_dir and os.path.isdir(version_dir):
+            for v in sorted(os.listdir(version_dir)):
+                p = os.path.join(version_dir, v)
+                if os.path.isdir(p) and os.path.normpath(p) != os.path.normpath(root):
+                    old.append({"version": v, "size": dir_size(p)})
+        info = markets.get(market) or {}
+        out.append({
+            "key": key, "name": name, "market": market, "version": entry.get("version"), "enabled": on,
+            "installed": bool(root), "path": root,
+            "skills": sum(1 for i in own if i["kind"] == "skill"), "commands": sum(1 for i in own if i["kind"] == "command"),
+            "agents": sum(1 for i in own if i["kind"] == "agent"),
+            "hooks": sum(1 for h in hooks if h["source"] == f"plugin:{key}"),
+            "mcp": sum(1 for s in servers if s["source"] == f"plugin:{key}"),
+            "tokens": sum(i["tokens"] for i in own), "used": used, "used30": used30, "lastUsed": last,
+            "oldVersions": old, "marketUpdated": info.get("lastUpdated"),
+        })
+    return out, items, hooks, servers
+
+
+def hook_id(file, event, matcher, hook):
+    raw = f"{file}\n{event}\n{matcher}\n{json.dumps(hook, sort_keys=True)}"
+    return hashlib.sha1(raw.encode()).hexdigest()[:12]
+
+
+def app_missing(path):
+    """For a script under ~/.<app>/, the app's name when no such app is installed."""
+    m = re.match(re.escape(HOME) + r"/\.([A-Za-z0-9_-]+)/", path)
+    if not m or m.group(1).lower() in ("claude", "local", "config", "cache", "npm", "nvm", "bun", "cargo"):
+        return None
+    app = m.group(1).lower()
+    for apps in ("/Applications", os.path.join(HOME, "Applications")):
+        for bundle in glob.glob(os.path.join(apps, "*.app")):
+            if app in os.path.basename(bundle).lower():
+                return None
+    if shutil.which(app):
+        return None
+    return app
+
+
+def hook_entries(table, source, file, plugin_root=None, editable=True, active=True, project=None):
+    out = []
+    if not isinstance(table, dict):
+        return out
+    for event, groups in table.items():
+        for g in groups if isinstance(groups, list) else []:
+            if not isinstance(g, dict):
+                continue
+            matcher = g.get("matcher", "")
+            for h in g.get("hooks") or []:
+                if not isinstance(h, dict):
+                    continue
+                run = " ".join([h.get("command") or ""] + [str(a) for a in h.get("args") or []])
+                command = run.strip() or h.get("prompt") or h.get("url") or ""
+                known = {"CLAUDE_PLUGIN_ROOT": plugin_root, "CLAUDE_PROJECT_DIR": project, "HOME": HOME}
+                scripts, missing_app = [], None
+                for raw in dict.fromkeys(SCRIPT.findall(h.get("command") and run or "")):
+                    names = VARIABLE.findall(raw)
+                    if any(not known.get(n) for n in names):
+                        continue  # set only while the hook runs: can't check it here
+                    p = os.path.expanduser(VARIABLE.sub(lambda m: known[m.group(1)], raw))
+                    if p.startswith(("/bin/", "/usr/", "/dev/", "/opt/homebrew/bin/")):
+                        continue
+                    scripts.append({"path": short(p), "exists": os.path.exists(p)})
+                    missing_app = missing_app or app_missing(p)
+                out.append({
+                    "id": hook_id(file, event, matcher, h), "source": source, "file": short(file), "event": event,
+                    "matcher": matcher, "type": h.get("type", "command"), "command": command[:600],
+                    "timeout": h.get("timeout"), "scripts": scripts, "appMissing": missing_app,
+                    "everyTool": event in TOOL_EVENTS and matcher in ("", "*", ".*", None),
+                    "editable": editable, "active": active, "disabled": False,
+                })
+    return out
+
+
+def server_entry(name, spec, source, active=True):
+    kind = spec.get("type") or ("stdio" if spec.get("command") else "http")
+    target = spec.get("command") or spec.get("url") or ""
+    if spec.get("url"):
+        target = target.split("?")[0]  # a query string may carry a key
+    found = None
+    if spec.get("command"):
+        cmd = spec["command"]
+        found = bool(shutil.which(cmd) or (os.path.isabs(cmd) and os.path.exists(cmd)))
+    return {"name": name, "source": source, "type": kind, "target": target,
+            "args": len(spec.get("args") or []), "envKeys": sorted((spec.get("env") or {}).keys()),
+            "headerKeys": sorted((spec.get("headers") or {}).keys()), "commandFound": found, "active": active}
+
+
+def mcp_servers(folders):
+    """User and local-scope servers from ~/.claude.json, project ones from .mcp.json."""
+    out = []
+    data = read_json(os.path.join(HOME, ".claude.json")) or {}
+    for name, spec in (data.get("mcpServers") or {}).items():
+        if isinstance(spec, dict):
+            out.append(server_entry(name, spec, "user"))
+    projects = data.get("projects") or {}
+    for folder in folders:
+        for name, spec in ((projects.get(folder) or {}).get("mcpServers") or {}).items():
+            if isinstance(spec, dict):
+                out.append(server_entry(name, spec, f"local:{short(folder)}"))
+        project = read_json(os.path.join(folder, ".mcp.json")) or {}
+        for name, spec in (project.get("mcpServers") or {}).items():
+            if isinstance(spec, dict):
+                out.append(server_entry(name, spec, f"project:{short(folder)}"))
+    return out
+
+
+def stash():
+    data = read_json(STASH)
+    return data if isinstance(data, list) else []
+
+
+def show():
+    folders = live_folders()
+    counts = used_counts()
+    files, permissions, hooks, secrets = [], [], [], []
+    user = read_json(USER_SETTINGS) or {}
+    status_line = None
+    default_mode = None
+    for scope, path in settings_files(folders):
+        data = read_json(path)
+        exists = os.path.exists(path)
+        if exists:
+            files.append({"scope": scope, "path": path, "short": short(path), "size": os.path.getsize(path),
+                          "valid": isinstance(data, dict)})
+        if not isinstance(data, dict):
+            continue
+        label = scope if scope in ("user", "local", "managed") else f"{scope}:{short(os.path.dirname(os.path.dirname(path)))}"
+        perms = data.get("permissions") or {}
+        for kind in ("allow", "ask", "deny"):
+            for rule in perms.get(kind) or []:
+                permissions.append({"list": kind, "rule": rule, "source": label})
+        if perms.get("defaultMode") and (scope != "user" or not default_mode):
+            default_mode = perms["defaultMode"]
+        project = os.path.dirname(os.path.dirname(path)) if scope.startswith("project") else None
+        hooks += hook_entries(data.get("hooks"), label, path, editable=scope in ("user", "local"), project=project)
+        if data.get("statusLine") and not status_line:
+            status_line = {"command": (data["statusLine"].get("command") or "")[:300], "source": label}
+        for key, value in (data.get("env") or {}).items():
+            if SECRETISH.search(key) and value:
+                secrets.append({"file": short(path), "key": key})
+    for h in stash():
+        if h.get("hook"):
+            e = hook_entries({h["event"]: [{"matcher": h.get("matcher", ""), "hooks": [h["hook"]]}]}, h.get("source", "user"), h["file"])[0]
+            e.update({"id": h["id"], "disabled": True, "active": False})
+            hooks.append(e)
+
+    plugin_list, plugin_items, plugin_hooks, plugin_servers = plugins(user, counts)
+    hooks += plugin_hooks
+    items = markdown_items(os.path.join(CLAUDE, "skills"), "skill", "user") + \
+        markdown_items(os.path.join(CLAUDE, "commands"), "command", "user") + \
+        markdown_items(os.path.join(CLAUDE, "agents"), "agent", "user")
+    for folder in folders:
+        src = f"project:{short(folder)}"
+        items += markdown_items(os.path.join(folder, ".claude", "skills"), "skill", src) + \
+            markdown_items(os.path.join(folder, ".claude", "commands"), "command", src) + \
+            markdown_items(os.path.join(folder, ".claude", "agents"), "agent", src)
+    for it in items:
+        it["active"] = True
+        it.update(usage_of(counts, it["kind"], it["id"]))
+    items += plugin_items
+    servers = mcp_servers(folders) + plugin_servers
+    for s in servers:
+        s.update(usage_of(counts, "mcp", s["name"], f"plugin_{s['source'].split(':', 1)[-1].split('@')[0]}_{s['name']}"))
+    memory = memory_files(folders)
+
+    # What every conversation loads, wherever it runs: ~/.claude and the plugins (a project's
+    # own CLAUDE.md and skills load only there).
+    active = [i for i in items if i["active"] and not i["source"].startswith("project:")]
+    cost = {
+        "memory": sum(m["tokens"] for m in memory if m["scope"] == "user"),
+        "skills": sum(i["tokens"] for i in active if i["kind"] == "skill"),
+        "commands": sum(i["tokens"] for i in active if i["kind"] == "command"),
+        "agents": sum(i["tokens"] for i in active if i["kind"] == "agent"),
+    }
+    cost["total"] = sum(cost.values())
+    result = {
+        "folders": [short(f) for f in folders], "files": files, "memory": memory, "cost": cost,
+        "plugins": plugin_list, "hooks": hooks, "items": items, "mcp": servers,
+        "permissions": {"defaultMode": default_mode, "rules": permissions}, "statusLine": status_line,
+        "markets": [{"name": k, "updated": v.get("lastUpdated")} for k, v in
+                    (read_json(os.path.join(CLAUDE, "plugins", "known_marketplaces.json")) or {}).items()],
+    }
+    result["findings"] = findings(result, secrets)
+    return result
+
+
+# ---- What looks wrong -----------------------------------------------------------------------
+
+def findings(r, secrets):
+    out = []
+
+    def add(level, code, values=None, action=None):
+        out.append({"level": level, "code": code, "values": values or {}, "action": action})
+
+    live_hooks = [h for h in r["hooks"] if h["active"] and not h["disabled"]]
+    by_app = {}
+    for h in live_hooks:
+        if h["appMissing"]:
+            by_app.setdefault(h["appMissing"], []).append(h)
+    for app, hs in by_app.items():
+        add("warn", "Hooks run a script of {app}, which isn't installed ({n} hooks)", {"app": app, "n": len(hs)},
+            {"kind": "hooks-off", "ids": [h["id"] for h in hs if h["editable"]]})
+    for h in live_hooks:
+        gone = [s["path"] for s in h["scripts"] if not s["exists"]]
+        if gone:
+            add("warn", "A {event} hook runs {path}, which doesn't exist", {"event": h["event"], "path": gone[0]},
+                {"kind": "hooks-off", "ids": [h["id"]]} if h["editable"] else None)
+    every = [h for h in live_hooks if h["everyTool"] and not h["appMissing"]]
+    if every:
+        add("info", "{n} hooks run on every tool call: each adds its run time to every step", {"n": len(every)})
+
+    for p in r["plugins"]:
+        if not p["enabled"]:
+            continue
+        if not p["used"] and p["tokens"]:
+            add("warn" if p["tokens"] >= 500 else "info", "Plugin {name} was never used, yet its {n} skills, commands and agents cost about {tokens} tokens in every conversation",
+                {"name": p["name"], "n": p["skills"] + p["commands"] + p["agents"], "tokens": p["tokens"]},
+                {"kind": "plugin-off", "key": p["key"]})
+        elif not p["used30"] and p["tokens"]:
+            add("info", "Plugin {name} wasn't used in 30 days (about {tokens} tokens in every conversation)",
+                {"name": p["name"], "tokens": p["tokens"]}, {"kind": "plugin-off", "key": p["key"]})
+        old = sum(v["size"] for v in p["oldVersions"])
+        if old > 5 * 1024 * 1024:
+            add("info", "Old versions of plugin {name} take {size} in the plugin cache", {"name": p["name"], "size": old})
+    for m in r["markets"]:
+        if m["updated"]:
+            try:
+                age = (time.time() - time.mktime(time.strptime(m["updated"][:19], "%Y-%m-%dT%H:%M:%S")) + time.timezone) / DAY
+            except ValueError:
+                continue
+            if age > 60:
+                add("info", "Marketplace {name} was last updated {n} days ago: /plugin marketplace update", {"name": m["name"], "n": int(age)})
+
+    unused = [i for i in r["items"] if i["active"] and i["source"] == "user" and not i["used30"]]
+    if unused:
+        add("info", "{n} of your own skills, commands and agents weren't used in 30 days: {names}",
+            {"n": len(unused), "names": ", ".join(i["name"] for i in unused[:6])})
+    for s in r["mcp"]:
+        if not s["active"]:
+            continue
+        if s["commandFound"] is False:
+            add("warn", "MCP server {name} starts {command}, which isn't found", {"name": s["name"], "command": s["target"]})
+        elif not s["used30"]:
+            add("info", "MCP server {name} wasn't used in 30 days; its tools still load", {"name": s["name"]})
+
+    if r["cost"]["total"] > 8000:
+        add("info", "About {n} tokens of instructions, skills and agents load before every conversation", {"n": r["cost"]["total"]})
+
+    seen = {}
+    for p in r["permissions"]["rules"]:
+        seen.setdefault(p["rule"], []).append(p)
+    for rule, ps in seen.items():
+        lists = sorted({p["list"] for p in ps})
+        if len(lists) > 1:
+            add("warn", "Permission {rule} is in both {lists}: deny wins over ask, ask over allow", {"rule": rule, "lists": " · ".join(lists)})
+        elif len(ps) > 1:
+            add("info", "Permission {rule} is listed {n} times", {"rule": rule, "n": len(ps)})
+    for s in secrets:
+        add("warn", "{file} keeps {key} in plain text (env)", s)
+    for f in r["files"]:
+        if not f["valid"]:
+            add("warn", "{file} isn't valid JSON: Claude Code ignores it", {"file": f["short"]})
+    order = {"warn": 0, "info": 1}
+    out.sort(key=lambda f: order[f["level"]])
+    return out
+
+
+# ---- Changes ----------------------------------------------------------------------------
+
+def backup(path):
+    os.makedirs(BACKUPS, exist_ok=True)
+    name = os.path.basename(path)
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    dest, n = os.path.join(BACKUPS, f"{name}.{stamp}"), 1
+    while os.path.exists(dest):  # two changes in one second keep both
+        n += 1
+        dest = os.path.join(BACKUPS, f"{name}.{stamp}-{n}")
+    shutil.copy2(path, dest)
+    return dest
+
+
+def write_json(path, data):
+    tmp = f"{path}.herdr.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def set_plugin(key, on):
+    data = read_json(USER_SETTINGS)
+    if not isinstance(data, dict):
+        raise SystemExit(json.dumps({"error": "~/.claude/settings.json can't be read"}))
+    saved = backup(USER_SETTINGS)
+    data.setdefault("enabledPlugins", {})[key] = on
+    write_json(USER_SETTINGS, data)
+    return {"key": key, "enabled": on, "backup": short(saved)}
+
+
+def hooks_off(ids):
+    ids = set(ids)
+    kept = stash()
+    done, backups = [], []
+    for path, source in ((USER_SETTINGS, "user"), (LOCAL_SETTINGS, "local")):
+        data = read_json(path)
+        if not isinstance(data, dict) or not isinstance(data.get("hooks"), dict):
+            continue
+        changed = False
+        for event in list(data["hooks"]):
+            groups = data["hooks"][event]
+            for g in list(groups) if isinstance(groups, list) else []:
+                matcher = g.get("matcher", "")
+                for h in list(g.get("hooks") or []):
+                    hid = hook_id(path, event, matcher, h)
+                    if hid in ids:
+                        g["hooks"].remove(h)
+                        kept.append({"id": hid, "file": path, "source": source, "event": event, "matcher": matcher,
+                                     "hook": h, "at": int(time.time())})
+                        done.append(hid)
+                        changed = True
+                if not g.get("hooks"):
+                    groups.remove(g)
+            if not groups:
+                del data["hooks"][event]
+        if changed:
+            backups.append(short(backup(path)))
+            if not data["hooks"]:
+                del data["hooks"]
+            write_json(path, data)
+    os.makedirs(STATE, exist_ok=True)
+    write_json(STASH, kept)
+    return {"off": done, "backups": backups}
+
+
+def hooks_on(ids):
+    ids = set(ids)
+    kept, rest, done, backups = stash(), [], [], []
+    by_file = {}
+    for h in kept:
+        (by_file.setdefault(h["file"], []) if h["id"] in ids else rest).append(h)
+    for path, entries in by_file.items():
+        data = read_json(path)
+        if not isinstance(data, dict):
+            rest += entries
+            continue
+        backups.append(short(backup(path)))
+        table = data.setdefault("hooks", {})
+        for e in entries:
+            groups = table.setdefault(e["event"], [])
+            group = next((g for g in groups if g.get("matcher", "") == e["matcher"]), None)
+            if group is None:
+                group = {"hooks": []} if e["matcher"] in ("", None) else {"matcher": e["matcher"], "hooks": []}
+                groups.append(group)
+            group.setdefault("hooks", []).append(e["hook"])
+            done.append(e["id"])
+        write_json(path, data)
+    write_json(STASH, rest)
+    return {"on": done, "backups": backups}
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise SystemExit(__doc__)
+    cmd = argv[1]
+    if cmd == "show" and len(argv) == 2:
+        result = show()
+    elif cmd == "plugin" and len(argv) == 4 and argv[3] in ("on", "off"):
+        result = set_plugin(argv[2], argv[3] == "on")
+    elif cmd == "hooks-off" and len(argv) >= 3:
+        result = hooks_off(argv[2:])
+    elif cmd == "hooks-on" and len(argv) >= 3:
+        result = hooks_on(argv[2:])
+    else:
+        raise SystemExit(__doc__)
+    json.dump(result, sys.stdout, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main(sys.argv)
