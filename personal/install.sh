@@ -2,21 +2,31 @@
 # Installs the personal Herdr layout and mods on this Mac and sets up the Claude usage
 # reading for the sidebar. Safe to run again: it updates the copies and leaves a status
 # line that's already set up alone.
+#
+# --mods-only updates just the mods and their words, as scripts/install-macos does after
+# installing the app: the layout copy, the status line and the current layout stay as they are.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 app="$HOME/.config/herdr-app"
 claude="$HOME/.claude"
+mods_only=
+[ "${1-}" = --mods-only ] && mods_only=1
 
-mkdir -p "$app/mods" "$app/layouts"
+mkdir -p "$app/mods"
 for m in sheet-side-tabs claude-sessions; do
   mkdir -p "$app/mods/$m"
   cp "$here/mods/$m/"*.js "$here/mods/$m/mod.json" "$app/mods/$m/"
-  [ -f "$here/mods/$m/sessions.py" ] && cp "$here/mods/$m/sessions.py" "$app/mods/$m/"
+  if [ -f "$here/mods/$m/sessions.py" ]; then cp "$here/mods/$m/sessions.py" "$app/mods/$m/"; fi
 done
-cp "$here/layouts/main-tabs.json" "$app/layouts/"
 # The personal mods' words in other languages (the app's own catalogs ship with it).
 mkdir -p "$app/i18n"
 cp "$here/i18n/"*.json "$app/i18n/"
+if [ -n "$mods_only" ]; then
+  echo "Updated the personal mods and their words in $app"
+  exit 0
+fi
+mkdir -p "$app/layouts"
+cp "$here/layouts/main-tabs.json" "$app/layouts/"
 echo "Copied the layout and mods to $app"
 
 # The Claude usage reading: Claude Code gives rate_limits only to its status line.

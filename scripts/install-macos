@@ -37,4 +37,9 @@ PLIST
 codesign --force --sign - "$app"
 ln -sfn "$app/Contents/MacOS/Herdr" "$HOME/.local/bin/herdr-app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+# The personal mods are copies in the app home; once installed, keep them in step with
+# this checkout so their code and words match the app (a new language, say).
+if [[ -f personal/install.sh && ( -d "$HOME/.config/herdr-app/mods/claude-sessions" || -d "$HOME/.config/herdr-app/mods/sheet-side-tabs" ) ]]; then
+  sh personal/install.sh --mods-only
+fi
 echo "Installed $app. Quit and reopen Herdr to use the new build."
