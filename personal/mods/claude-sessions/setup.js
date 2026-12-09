@@ -1,8 +1,8 @@
 // The Setup view: Claude Code's global setup (settings, CLAUDE.md, plugins, hooks, skills,
 // commands, agents, MCP servers, permissions), how often each part was used, and what looks
-// wrong. config.py (next to this file) reads it and makes the few changes offered here:
-// turning a plugin on or off and taking hooks out (kept to put back), each after a confirm
-// and with a backup. Words below are English keys; tr() shows them in the person's language.
+// wrong. Every finding comes with its fix: a change config.py (next to this file) makes
+// after a confirm (backed up, or kept to put back), or Claude Code asked in a new tab where
+// it takes judgment. Words below are English keys; tr() shows them in the person's language.
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -58,26 +58,56 @@ function confirmRow(self, t, id, text, apply) {
     .child(self.button(t, `${id}-yes`, self.configBusy ? tr("Applying…") : tr("Apply"), apply, { primary: true, disabled: self.configBusy }));
 }
 
+// Each kind of fix: its button and what its confirm says it will do.
+const FIXES = {
+  "plugin-off": [() => tr("Turn off plugin…"),
+    (a) => tr("Turn off plugin {name} in ~/.claude/settings.json (backed up first). New Claude Code sessions start without it.", { name: a.name })],
+  "hooks-off": [() => tr("Turn off hooks…"),
+    (a) => tr("Take {n} hooks out of their settings file (backed up first; they can be put back here). New Claude Code sessions run without them.", { n: String(a.n) })],
+  "prune-versions": [() => tr("Move old versions to the Trash…"),
+    (a) => tr("Move {n} old versions of plugin {name} ({size}) to the Trash. The version in use stays.", { n: String(a.n), name: a.name, size: size(a.size) })],
+  "market-update": [() => tr("Update marketplace…"),
+    (a) => tr("Run claude plugin marketplace update {name}: it fetches the marketplace's latest plugin list. Installed plugins stay as they are until you update them.", { name: a.name })],
+  "items-off": [() => tr("Put aside…"),
+    (a) => tr("Move {n} unused skills, commands and agents out of ~/.claude into ~/.cache/herdr-claude-sessions/aside (they can be put back here). New sessions start without them.", { n: String(a.n) })],
+  "items-on": [() => tr("Put back…"),
+    (a) => tr("Move {n} skills, commands and agents back into ~/.claude.", { n: String(a.n) })],
+  "mcp-off": [() => tr("Remove server…"),
+    (a) => tr("Remove MCP server {name} from your user setup with claude mcp remove. Its settings are kept here to add it back. New sessions start without it.", { name: a.name })],
+  "mcp-on": [() => tr("Put back…"),
+    (a) => tr("Add {n} MCP servers back with claude mcp add-json.", { n: String(a.n) })],
+  "perm-dedupe": [() => tr("Remove duplicates…"),
+    (a) => tr("Keep one {rule} in each list of your settings files (backed up first).", { rule: a.name })],
+  ask: [() => tr("Ask Claude…"),
+    () => tr("Open Claude Code in a new tab to fix this with you. It explains first and changes nothing until you approve.")],
+};
+
+const fixKey = (f, i) => `${f.action.kind}:${i}:${(f.action.args ?? []).join(",")}`;
+
+// The finding's fix: a button, then (in its place) the confirm with Apply and Cancel.
 function actionFor(self, t, f, i) {
   const a = f.action;
-  if (!a || (a.kind === "hooks-off" && !a.ids?.length)) return null;
+  const fix = a && FIXES[a.kind];
+  if (!fix || (a.kind !== "ask" && !a.args?.length)) return null;
   const id = `cfg-fix-${i}`;
-  const key = `${a.kind}:${a.key ?? a.ids.join(",")}`;
+  const key = fixKey(f, i);
   if (self.configConfirm === key) {
-    const text = a.kind === "plugin-off"
-      ? tr("Turn off plugin {name} in ~/.claude/settings.json (backed up first). New Claude Code sessions start without it.", { name: a.key })
-      : tr("Take {n} hooks out of their settings file (backed up first; they can be put back here). New Claude Code sessions run without them.", { n: String(a.ids.length) });
-    return confirmRow(self, t, id, text, (_e, cx) => self.configChange(a.kind === "plugin-off" ? ["plugin", a.key, "off"] : ["hooks-off", ...a.ids], cx));
+    return confirmRow(self, t, id, fix[1](a), (_e, cx) => {
+      if (a.kind === "ask") {
+        self.askClaude(a.prompt);
+        self.configConfirm = null;
+        cx.notify();
+      } else self.configChange(a.args, cx);
+    });
   }
-  return self.button(t, id, a.kind === "plugin-off" ? tr("Turn off plugin…") : tr("Turn off hooks…"),
-    (_e, cx) => { self.configConfirm = key; cx.notify(); });
+  return self.button(t, id, fix[0](a), (_e, cx) => { self.configConfirm = key; cx.notify(); });
 }
 
 function findings(self, t, c) {
   if (!c.findings.length) return div().text_size(12).text_color(t.muted).child(tr("Nothing looks wrong."));
   return v_flex().gap(8).children(c.findings.map((f, i) => {
     const action = actionFor(self, t, f, i);
-    const confirming = f.action && self.configConfirm === `${f.action.kind}:${f.action.key ?? f.action.ids?.join(",")}`;
+    const confirming = f.action && self.configConfirm === fixKey(f, i);
     return v_flex().id(`cfg-finding-${i}`).gap(6)
       .child(h_flex().gap(8).items_start()
         .child(div().flex_none().mt(5).size(7).rounded_full().bg(f.level === "warn" ? (t.working ?? t.accent) : t.dim))
@@ -249,7 +279,8 @@ export function setupView(self, t) {
   return v_flex().size_full().min_h(0)
     .child(head)
     .child(v_flex().id("setup-body").flex_1().min_h(0).p(16).gap(14).overflow_y_scrollbar()
-      .child(card(t, tr("Checks"), findings(self, t, c), warn ? tr("{n} to look at", { n: String(warn) }) : tr("all fine")))
+      .child(card(t, tr("Checks"), findings(self, t, c), warn ? tr("{n} to look at", { n: String(warn) })
+        : c.findings.length ? tr("{n} suggestions", { n: String(c.findings.length) }) : tr("all fine")))
       .child(card(t, tr("Context cost"), costTiles(t, c), tr("estimated; what ~/.claude and plugins load in every conversation")))
       .child(card(t, tr("Plugins"), plugins(self, t, c), tr("changes apply to new sessions")))
       .child(card(t, tr("Hooks"), hooks(self, t, c), tr("by where they are set")))

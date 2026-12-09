@@ -330,6 +330,24 @@
     "{window} limit: at this pace it runs out around {time}, before its reset.": "{window} 한도: 이 속도면 초기화 전인 {time}쯤 소진됩니다.",
     "↵ all text": "↵ 전체 검색",
     "{time}: {n}% used": "{time}: {n}% 사용",
-    "{time}: no reading": "{time}: 기록 없음"
+    "{time}: no reading": "{time}: 기록 없음",
+    "{n} of your skills, commands and agents are put aside: {names}": "직접 만든 스킬·명령·에이전트 {n}개를 치워 두었습니다: {names}",
+    "MCP servers put aside: {names}": "치워 둔 MCP 서버: {names}",
+    "Move old versions to the Trash…": "이전 버전 휴지통으로…",
+    "Move {n} old versions of plugin {name} ({size}) to the Trash. The version in use stays.": "plugin {name}의 이전 버전 {n}개({size})를 휴지통으로 옮깁니다. 지금 쓰는 버전은 그대로 둡니다.",
+    "Update marketplace…": "마켓 업데이트…",
+    "Run claude plugin marketplace update {name}: it fetches the marketplace's latest plugin list. Installed plugins stay as they are until you update them.": "claude plugin marketplace update {name}을 실행해 마켓의 최신 plugin 목록을 받아옵니다. 설치된 plugin은 직접 업데이트하기 전까지 그대로입니다.",
+    "Put aside…": "치워 두기…",
+    "Move {n} unused skills, commands and agents out of ~/.claude into ~/.cache/herdr-claude-sessions/aside (they can be put back here). New sessions start without them.": "쓰지 않는 스킬·명령·에이전트 {n}개를 ~/.claude에서 ~/.cache/herdr-claude-sessions/aside로 옮깁니다(여기서 되돌릴 수 있습니다). 새 세션부터 빠집니다.",
+    "Move {n} skills, commands and agents back into ~/.claude.": "스킬·명령·에이전트 {n}개를 ~/.claude로 되돌립니다.",
+    "Remove server…": "서버 제거…",
+    "Remove MCP server {name} from your user setup with claude mcp remove. Its settings are kept here to add it back. New sessions start without it.": "claude mcp remove로 사용자 설정에서 MCP 서버 {name}을 제거합니다. 설정은 여기 보관해 다시 추가할 수 있습니다. 새 세션부터 빠집니다.",
+    "Add {n} MCP servers back with claude mcp add-json.": "claude mcp add-json으로 MCP 서버 {n}개를 다시 추가합니다.",
+    "Remove duplicates…": "중복 제거…",
+    "Keep one {rule} in each list of your settings files (backed up first).": "설정 파일의 각 목록에 {rule}을 하나만 남깁니다(먼저 백업).",
+    "Ask Claude…": "Claude에게 맡기기…",
+    "Open Claude Code in a new tab to fix this with you. It explains first and changes nothing until you approve.": "새 탭에서 Claude Code를 열어 함께 고칩니다. 먼저 설명하고, 승인하기 전에는 아무것도 바꾸지 않습니다.",
+    "Claude setup fix": "Claude 설정 수정",
+    "{n} suggestions": "제안 {n}개"
   }
 }

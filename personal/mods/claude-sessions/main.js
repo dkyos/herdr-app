@@ -202,9 +202,11 @@ export default class ClaudeSessions extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const r = await helper(args, 30000, "config.py");
+        const r = await helper(args, 200000, "config.py");
         const where = r.backup ?? r.backups?.[0];
-        notify({ title: tr("Claude Code setup changed"), body: where ? tr("Backup: {path}", { path: where }) : "" });
+        const skipped = r.skipped?.length ? tr("{n} skipped: {why}", { n: String(r.skipped.length), why: r.skipped[0].error }) : "";
+        notify({ title: tr("Claude Code setup changed"),
+          body: [where ? tr("Backup: {path}", { path: where }) : "", r.output ?? "", skipped].filter(Boolean).join("\n") });
       } catch (e) {
         notify({ title: tr("Couldn't change the setup"), body: String(e.message ?? e) });
       }
@@ -216,6 +218,12 @@ export default class ClaudeSessions extends View {
 
   openFile(path) {
     exec("/usr/bin/open", [path]).catch(() => {});
+  }
+
+  // Claude Code in a new tab with one finding to fix: it explains first and changes nothing
+  // until the person approves (the prompt says so).
+  askClaude(prompt) {
+    run("tab.new", { name: tr("Claude setup fix"), folder: home(), argv: ["claude", prompt] });
   }
 
   // Claude Code in a new tab, asked to review the setup with what this view found. It

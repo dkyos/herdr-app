@@ -7,6 +7,13 @@
   config.py plugin <key> on|off  turn a plugin on or off in ~/.claude/settings.json
   config.py hooks-off <id>...    take hooks out of their settings file (kept, to turn back on)
   config.py hooks-on <id>...     put hooks taken out back
+  config.py prune-versions <key> move a plugin's old cached versions to the Trash
+  config.py market-update <name> claude plugin marketplace update <name>
+  config.py items-off <path>...  put your own skills, commands or agents aside (kept to put back)
+  config.py items-on <path>...   put them back where they were
+  config.py mcp-off <name>       remove a user MCP server with claude mcp remove (kept to put back)
+  config.py mcp-on <name>        add it back with claude mcp add-json
+  config.py perm-dedupe <rule>   keep one copy of a permission rule per list in each settings file
 
 Every change backs the file up first (~/.cache/herdr-claude-sessions/backups/). Secrets stay
 put: credential files are never opened, ~/.claude.json is read for its MCP servers only, and
@@ -20,6 +27,7 @@ import os
 import re
 import shutil
 import sys
+import subprocess
 import time
 from urllib.parse import urlsplit
 
@@ -31,6 +39,9 @@ MANAGED = "/Library/Application Support/ClaudeCode/managed-settings.json"
 STATE = os.path.join(HOME, ".cache", "herdr-claude-sessions")
 STASH = os.path.join(STATE, "disabled-hooks.json")
 BACKUPS = os.path.join(STATE, "backups")
+ASIDE = os.path.join(STATE, "aside")  # skills, commands and agents put aside
+ASIDE_LIST = os.path.join(STATE, "aside.json")
+MCP_STASH = os.path.join(STATE, "disabled-mcp.json")
 DAY = 86400
 TOOL_EVENTS = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"}
 SECRETISH = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|PRIVATE", re.I)
@@ -386,7 +397,17 @@ def server_entry(name, spec, source, active=True):
         found = bool(shutil.which(cmd) or (os.path.isabs(cmd) and os.path.exists(cmd)))
     return {"name": name, "source": source, "type": kind, "target": target,
             "args": len(spec.get("args") or []), "envKeys": sorted((spec.get("env") or {}).keys()),
-            "headerKeys": sorted((spec.get("headers") or {}).keys()), "commandFound": found, "active": active}
+            "headerKeys": sorted((spec.get("headers") or {}).keys()), "commandFound": found, "active": active,
+            "keepable": keepable(spec)}
+
+
+def keepable(spec):
+    """A server whose settings hold nothing secret, so they can be kept to add it back: no env
+    or header values, and no argument that looks like a key or a password."""
+    if spec.get("env") or spec.get("headers"):
+        return False
+    args = [str(a) for a in spec.get("args") or []]
+    return not any(SECRETISH.search(a) or "=" in a or (len(a) >= 24 and any(c.isdigit() for c in a)) for a in args)
 
 
 def mcp_servers(folders):
@@ -484,17 +505,43 @@ def show():
         "markets": [{"name": k, "updated": v.get("lastUpdated")} for k, v in
                     (read_json(os.path.join(CLAUDE, "plugins", "known_marketplaces.json")) or {}).items()],
     }
+    result["aside"] = [{k: a[k] for k in ("from", "kind", "name")} for a in aside_list()]
+    result["mcpAside"] = [m["name"] for m in mcp_stash()]
     result["findings"] = findings(result, secrets)
     return result
 
 
 # ---- What looks wrong -----------------------------------------------------------------------
 
+SAFE_ASK = ("Look at the files yourself, explain what you'd change and why, and change nothing until I "
+            "approve it. Never open credential files (.credentials*, *.key, ~/.ssh, .env) or print "
+            "secret values, and read only mcpServers from ~/.claude.json.")
+
+
+def ask(task):
+    """Claude Code in a new tab, given one finding to fix with the person."""
+    return {"kind": "ask", "prompt": f"{task}\n\n{SAFE_ASK}"}
+
+
 def findings(r, secrets):
+    """What looks wrong, each with the change that fixes it: one config.py makes here (after a
+    confirm, with a backup or kept to put back), or, where it takes judgment, Claude Code
+    asked to work it out with the person."""
     out = []
 
     def add(level, code, values=None, action=None):
         out.append({"level": level, "code": code, "values": values or {}, "action": action})
+
+    def hooks_fix(hs, task):
+        """Hooks out of a settings file; a plugin's hooks go with the plugin; else Claude."""
+        ids = [h["id"] for h in hs if h["editable"]]
+        if ids:
+            return {"kind": "hooks-off", "args": ["hooks-off", *ids], "n": len(ids)}
+        keys = {h["source"][len("plugin:"):] for h in hs if h["source"].startswith("plugin:")}
+        if len(keys) == 1 and all(h["source"].startswith("plugin:") for h in hs):
+            key = keys.pop()
+            return {"kind": "plugin-off", "args": ["plugin", key, "off"], "name": key}
+        return ask(task)
 
     live_hooks = [h for h in r["hooks"] if h["active"] and not h["disabled"]]
     by_app = {}
@@ -503,29 +550,38 @@ def findings(r, secrets):
             by_app.setdefault(h["appMissing"], []).append(h)
     for app, hs in by_app.items():
         add("warn", "Hooks run a script of {app}, which isn't installed ({n} hooks)", {"app": app, "n": len(hs)},
-            {"kind": "hooks-off", "ids": [h["id"] for h in hs if h["editable"]]})
+            hooks_fix(hs, f"These Claude Code hooks run scripts of {app}, which isn't installed: "
+                          + "; ".join(f"{h['event']} in {h['file']}: {h['command'][:200]}" for h in hs)
+                          + ". Help me remove them or install what they need."))
     for h in live_hooks:
-        gone = [s["path"] for s in h["scripts"] if not s["exists"]]
-        if gone:
+        gone = [x["path"] for x in h["scripts"] if not x["exists"]]
+        if gone and not h["appMissing"]:
             add("warn", "A {event} hook runs {path}, which doesn't exist", {"event": h["event"], "path": gone[0]},
-                {"kind": "hooks-off", "ids": [h["id"]]} if h["editable"] else None)
+                hooks_fix([h], f"A Claude Code {h['event']} hook in {h['file']} runs {gone[0]}, which doesn't exist "
+                               f"(command: {h['command'][:200]}). Help me fix or remove it."))
     every = [h for h in live_hooks if h["everyTool"] and not h["appMissing"]]
     if every:
-        add("info", "{n} hooks run on every tool call: each adds its run time to every step", {"n": len(every)})
+        add("info", "{n} hooks run on every tool call: each adds its run time to every step", {"n": len(every)},
+            ask("These Claude Code hooks run on every tool call: "
+                + "; ".join(f"{h['event']} ({h['source']}): {h['command'][:160]}" for h in every)
+                + ". Measure or estimate what each costs per step, and suggest narrower matchers or removing "
+                  "the ones that don't earn their time."))
 
     for p in r["plugins"]:
         if not p["enabled"]:
             continue
+        off = {"kind": "plugin-off", "args": ["plugin", p["key"], "off"], "name": p["key"]}
         if not p["used"] and p["tokens"]:
             add("warn" if p["tokens"] >= 500 else "info", "Plugin {name} was never used, yet its {n} skills, commands and agents cost about {tokens} tokens in every conversation",
-                {"name": p["name"], "n": p["skills"] + p["commands"] + p["agents"], "tokens": p["tokens"]},
-                {"kind": "plugin-off", "key": p["key"]})
+                {"name": p["name"], "n": p["skills"] + p["commands"] + p["agents"], "tokens": p["tokens"]}, off)
         elif not p["used30"] and p["tokens"]:
             add("info", "Plugin {name} wasn't used in 30 days (about {tokens} tokens in every conversation)",
-                {"name": p["name"], "tokens": p["tokens"]}, {"kind": "plugin-off", "key": p["key"]})
+                {"name": p["name"], "tokens": p["tokens"]}, off)
         old = sum(v["size"] for v in p["oldVersions"])
         if old > 5 * 1024 * 1024:
-            add("info", "Old versions of plugin {name} take {size} in the plugin cache", {"name": p["name"], "size": old})
+            add("info", "Old versions of plugin {name} take {size} in the plugin cache", {"name": p["name"], "size": old},
+                {"kind": "prune-versions", "args": ["prune-versions", p["key"]], "name": p["name"],
+                 "n": len(p["oldVersions"]), "size": old})
     for m in r["markets"]:
         if m["updated"]:
             try:
@@ -533,37 +589,71 @@ def findings(r, secrets):
             except ValueError:
                 continue
             if age > 60:
-                add("info", "Marketplace {name} was last updated {n} days ago: /plugin marketplace update", {"name": m["name"], "n": int(age)})
+                add("info", "Marketplace {name} was last updated {n} days ago: /plugin marketplace update", {"name": m["name"], "n": int(age)},
+                    {"kind": "market-update", "args": ["market-update", m["name"]], "name": m["name"]})
 
     unused = [i for i in r["items"] if i["active"] and i["source"] == "user" and not i["used30"]]
     if unused:
         add("info", "{n} of your own skills, commands and agents weren't used in 30 days: {names}",
-            {"n": len(unused), "names": ", ".join(i["name"] for i in unused[:6])})
+            {"n": len(unused), "names": ", ".join(i["name"] for i in unused[:6])},
+            {"kind": "items-off", "args": ["items-off", *[i["path"] for i in unused]], "n": len(unused)})
+    if r.get("aside"):
+        add("info", "{n} of your skills, commands and agents are put aside: {names}",
+            {"n": len(r["aside"]), "names": ", ".join(a["name"] for a in r["aside"][:6])},
+            {"kind": "items-on", "args": ["items-on", *[a["from"] for a in r["aside"]]], "n": len(r["aside"])})
     for s in r["mcp"]:
         if not s["active"]:
             continue
+        if s["source"].startswith("plugin:"):
+            key = s["source"][len("plugin:"):]
+            fix = {"kind": "plugin-off", "args": ["plugin", key, "off"], "name": key}
+        elif s["source"] == "user" and s.get("keepable"):
+            fix = {"kind": "mcp-off", "args": ["mcp-off", s["name"]], "name": s["name"]}
+        else:
+            fix = None
         if s["commandFound"] is False:
-            add("warn", "MCP server {name} starts {command}, which isn't found", {"name": s["name"], "command": s["target"]})
+            add("warn", "MCP server {name} starts {command}, which isn't found", {"name": s["name"], "command": s["target"]},
+                ask(f"My Claude Code MCP server {s['name']} ({s['source']}) starts {s['target']}, which isn't on PATH. "
+                    "Help me install it, fix the command, or remove the server."))
         elif not s["used30"]:
-            add("info", "MCP server {name} wasn't used in 30 days; its tools still load", {"name": s["name"]})
+            add("info", "MCP server {name} wasn't used in 30 days; its tools still load", {"name": s["name"]},
+                fix or ask(f"My Claude Code MCP server {s['name']} ({s['source']}) wasn't used in 30 days. "
+                           "Help me decide whether to remove it, and do it with claude mcp remove if I agree."))
+    if r.get("mcpAside"):
+        add("info", "MCP servers put aside: {names}", {"names": ", ".join(r["mcpAside"])},
+            {"kind": "mcp-on", "args": ["mcp-on", *r["mcpAside"]], "n": len(r["mcpAside"])})
 
     if r["cost"]["total"] > 8000:
-        add("info", "About {n} tokens of instructions, skills and agents load before every conversation", {"n": r["cost"]["total"]})
+        add("info", "About {n} tokens of instructions, skills and agents load before every conversation", {"n": r["cost"]["total"]},
+            ask(f"About {r['cost']['total']} tokens load before every Claude Code conversation "
+                f"(~/.claude/CLAUDE.md {r['cost']['memory']}, skills {r['cost']['skills']}, commands {r['cost']['commands']}, "
+                f"agents {r['cost']['agents']}). Find what to trim, merge or move into a project, biggest win first."))
 
     seen = {}
     for p in r["permissions"]["rules"]:
         seen.setdefault(p["rule"], []).append(p)
     for rule, ps in seen.items():
         lists = sorted({p["list"] for p in ps})
+        where = "; ".join(f"{p['list']} in {p['source']}" for p in ps)
         if len(lists) > 1:
-            add("warn", "Permission {rule} is in both {lists}: deny wins over ask, ask over allow", {"rule": rule, "lists": " · ".join(lists)})
+            add("warn", "Permission {rule} is in both {lists}: deny wins over ask, ask over allow", {"rule": rule, "lists": " · ".join(lists)},
+                ask(f"The Claude Code permission rule {rule} is in more than one list ({where}). Deny wins over ask, "
+                    "ask over allow. Help me decide which list it belongs in and remove the others."))
         elif len(ps) > 1:
-            add("info", "Permission {rule} is listed {n} times", {"rule": rule, "n": len(ps)})
-    for s in secrets:
-        add("warn", "{file} keeps {key} in plain text (env)", s)
+            same_file = len({p["source"] for p in ps}) < len(ps) and all(p["source"] in ("user", "local") for p in ps)
+            add("info", "Permission {rule} is listed {n} times", {"rule": rule, "n": len(ps)},
+                {"kind": "perm-dedupe", "args": ["perm-dedupe", rule], "name": rule} if same_file else
+                ask(f"The Claude Code permission rule {rule} is listed in several settings files ({where}). "
+                    "Help me keep it in the one place it belongs."))
+    for x in secrets:
+        add("warn", "{file} keeps {key} in plain text (env)", x,
+            ask(f"{x['file']} keeps {x['key']} in its env block in plain text. Without printing the value, help me "
+                "move it out (for example to the macOS keychain or a shell profile the settings file doesn't hold) "
+                "and check the file isn't in a git repository."))
     for f in r["files"]:
         if not f["valid"]:
-            add("warn", "{file} isn't valid JSON: Claude Code ignores it", {"file": f["short"]})
+            add("warn", "{file} isn't valid JSON: Claude Code ignores it", {"file": f["short"]},
+                ask(f"{f['short']} isn't valid JSON, so Claude Code ignores it. Find the error and fix it, keeping every setting."))
     order = {"warn": 0, "info": 1}
     out.sort(key=lambda f: order[f["level"]])
     return out
@@ -689,6 +779,171 @@ def hooks_on(ids):
     return {"on": done, "backups": backups}
 
 
+def aside_list():
+    data = read_json(ASIDE_LIST)
+    return data if isinstance(data, list) else []
+
+
+def mcp_stash():
+    data = read_json(MCP_STASH)
+    return data if isinstance(data, list) else []
+
+
+def trash_path(path, label):
+    """`path` into the Trash under a name that says what it was."""
+    dest = os.path.join(HOME, ".Trash", f"{label}-{time.strftime('%Y%m%d-%H%M%S')}")
+    n = 1
+    while os.path.exists(dest):
+        n += 1
+        dest = f"{dest}-{n}"
+    shutil.move(path, dest)
+    return dest
+
+
+def prune_versions(key):
+    """A plugin's cached versions other than the one installed, to the Trash."""
+    entry = ((read_json(os.path.join(CLAUDE, "plugins", "installed_plugins.json")) or {}).get("plugins") or {}).get(key)
+    root = os.path.realpath((entry or [{}])[0].get("installPath") or "")
+    cache = os.path.realpath(os.path.join(CLAUDE, "plugins", "cache"))
+    if not root or not root.startswith(cache + os.sep) or not os.path.isdir(root):
+        raise SystemExit(json.dumps({"error": f"{key} isn't installed in the plugin cache"}))
+    moved = []
+    versions = os.path.dirname(root)
+    for v in sorted(os.listdir(versions)):
+        p = os.path.join(versions, v)
+        if os.path.isdir(p) and os.path.realpath(p) != root:
+            trash_path(p, f"claude-plugin-{key.split('@')[0]}-{v}")
+            moved.append(v)
+    return {"trashed": moved}
+
+
+def claude_bin():
+    for c in (shutil.which("claude"), os.path.join(HOME, ".local", "bin", "claude"),
+              os.path.join(CLAUDE, "local", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    raise SystemExit(json.dumps({"error": "the claude command isn't found"}))
+
+
+def run_claude(args, timeout=180):
+    """The claude CLI's answer (its last lines): the changes it owns are made by it."""
+    try:
+        r = subprocess.run([claude_bin(), *args], capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL, cwd=HOME)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(json.dumps({"error": f"claude {' '.join(args[:3])} took too long"}))
+    out = (r.stdout + r.stderr).strip()[-600:]
+    if r.returncode != 0:
+        raise SystemExit(json.dumps({"error": out or f"claude {' '.join(args[:3])} failed"}))
+    return out
+
+
+def market_update(name):
+    return {"output": run_claude(["plugin", "marketplace", "update", name])}
+
+
+def own_item(path):
+    """The file or skill folder of one of your own skills, commands or agents in ~/.claude."""
+    real = os.path.realpath(path)
+    for kind, folder in (("skill", "skills"), ("command", "commands"), ("agent", "agents")):
+        base = os.path.realpath(os.path.join(CLAUDE, folder))
+        if real.startswith(base + os.sep):
+            rel = os.path.relpath(real, base)
+            if kind == "skill":
+                parts = rel.split(os.sep)
+                if len(parts) == 2 and parts[1] == "SKILL.md":
+                    return kind, os.path.join(base, parts[0])
+            elif os.sep not in rel and rel.endswith(".md"):
+                return kind, real
+    raise SystemExit(json.dumps({"error": f"{short(path)} isn't one of your skills, commands or agents"}))
+
+
+def items_off(paths):
+    """Moved out of ~/.claude into the aside folder, remembered to put back."""
+    kept, done = aside_list(), []
+    for path in paths:
+        kind, item = own_item(path)
+        dest = os.path.join(ASIDE, kind, os.path.basename(item))
+        n = 1
+        while os.path.exists(dest):
+            n += 1
+            dest = os.path.join(ASIDE, kind, f"{os.path.basename(item)}-{n}")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.move(item, dest)
+        name = os.path.basename(item)[:-3] if item.endswith(".md") else os.path.basename(item)
+        kept.append({"from": item, "to": dest, "kind": kind, "name": name, "at": int(time.time())})
+        write_json(ASIDE_LIST, kept)
+        done.append(name)
+    return {"aside": done, "where": short(ASIDE)}
+
+
+def items_on(froms):
+    kept, done, skipped = aside_list(), [], []
+    rest = []
+    for a in kept:
+        if a["from"] not in froms:
+            rest.append(a)
+        elif os.path.exists(a["from"]):
+            skipped.append({"name": a["name"], "error": "something new is in its place"})
+            rest.append(a)
+        elif not os.path.exists(a["to"]):
+            skipped.append({"name": a["name"], "error": "its aside copy is gone"})
+        else:
+            os.makedirs(os.path.dirname(a["from"]), exist_ok=True)
+            shutil.move(a["to"], a["from"])
+            done.append(a["name"])
+    os.makedirs(STATE, exist_ok=True)
+    write_json(ASIDE_LIST, rest)
+    return {"back": done, "skipped": skipped}
+
+
+def mcp_off(name):
+    """A user-scope server removed with claude mcp remove; its settings kept to add it back.
+    Only servers with nothing secret in their settings (see keepable)."""
+    spec = ((read_json(os.path.join(HOME, ".claude.json")) or {}).get("mcpServers") or {}).get(name)
+    if not isinstance(spec, dict):
+        raise SystemExit(json.dumps({"error": f"no user MCP server {name}"}))
+    if not keepable(spec):
+        raise SystemExit(json.dumps({"error": f"{name} has secrets in its settings: remove it with claude mcp remove yourself"}))
+    kept = [m for m in mcp_stash() if m["name"] != name] + [{"name": name, "spec": spec, "at": int(time.time())}]
+    os.makedirs(STATE, exist_ok=True)
+    write_json(MCP_STASH, kept)  # first: removed is always somewhere to put back from
+    run_claude(["mcp", "remove", name, "-s", "user"])
+    return {"off": name}
+
+
+def mcp_on(names):
+    kept, done = mcp_stash(), []
+    for m in list(kept):
+        if m["name"] in names:
+            run_claude(["mcp", "add-json", m["name"], json.dumps(m["spec"]), "-s", "user"])
+            kept.remove(m)
+            write_json(MCP_STASH, kept)
+            done.append(m["name"])
+    return {"back": done}
+
+
+def perm_dedupe(rule):
+    """One copy of `rule` per list in each of your settings files."""
+    backups = []
+    for path in (USER_SETTINGS, LOCAL_SETTINGS):
+        data = read_json(path)
+        perms = data.get("permissions") if isinstance(data, dict) else None
+        if not isinstance(perms, dict):
+            continue
+        changed = False
+        for kind in ("allow", "ask", "deny"):
+            rules = perms.get(kind)
+            if isinstance(rules, list) and rules.count(rule) > 1:
+                first = rules.index(rule)
+                perms[kind] = [x for i, x in enumerate(rules) if x != rule or i == first]
+                changed = True
+        if changed:
+            backups.append(short(backup(path)))
+            write_json(path, data)
+    return {"rule": rule, "backups": backups}
+
+
 def main(argv):
     if len(argv) < 2:
         raise SystemExit(__doc__)
@@ -701,6 +956,20 @@ def main(argv):
         result = hooks_off(argv[2:])
     elif cmd == "hooks-on" and len(argv) >= 3:
         result = hooks_on(argv[2:])
+    elif cmd == "prune-versions" and len(argv) == 3:
+        result = prune_versions(argv[2])
+    elif cmd == "market-update" and len(argv) == 3:
+        result = market_update(argv[2])
+    elif cmd == "items-off" and len(argv) >= 3:
+        result = items_off(argv[2:])
+    elif cmd == "items-on" and len(argv) >= 3:
+        result = items_on(argv[2:])
+    elif cmd == "mcp-off" and len(argv) == 3:
+        result = mcp_off(argv[2])
+    elif cmd == "mcp-on" and len(argv) >= 3:
+        result = mcp_on(argv[2:])
+    elif cmd == "perm-dedupe" and len(argv) == 3:
+        result = perm_dedupe(argv[2])
     else:
         raise SystemExit(__doc__)
     json.dump(result, sys.stdout, ensure_ascii=False)
