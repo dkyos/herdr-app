@@ -1138,6 +1138,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   again after a popup over it closes. Leave with `run("pane.go", {direction})`.
   Without this opt-in, navigation and clicks stay unchanged.
 
+- `"title"` in `mod.json` names it in pane headers (`panes()` gives it, translated); write it
+  in English and add it to the language catalogs. A tab a mod opens with an English `name`
+  shows that name translated too.
+
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
   Use an app command with its required arguments in `args`, or this mod's own

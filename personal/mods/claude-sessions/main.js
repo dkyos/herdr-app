@@ -9,7 +9,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { exec, appHome, props, run, theme, notify, checking, window, panes, tr } from "herdr";
+import { exec, appHome, props, run, theme, notify, checking, window, panes, tr, language } from "herdr";
 import { insightsView } from "./insights.js";
 
 const PY = "/usr/bin/python3";
@@ -93,19 +93,12 @@ export default class ClaudeSessions extends View {
     this.grain = props()?.grain ?? "daily";
     this.stats = null;
     this.statsError = null;
-    this.input = InputState.new({ placeholder: tr("Search sessions: title, prompt, folder, branch, id…") });
-    this.input.on("change", (_e, cx) => {
-      this.filter = this.input.value();
-      if (this.content && this.content.query !== this.filter.trim()) this.content = null;
-      cx.notify();
-    });
-    // Enter searches everything said in every session, not just titles and folders.
-    this.input.on("submit", (_e, cx) => this.searchContent(cx));
-    this.noteInput = InputState.new({ placeholder: tr("A note for this session (only here)…") });
-    this.noteInput.on("change", (_e, cx) => this.setMeta(this.selected, { note: this.noteInput.value() }, cx));
+    this.makeInputs();
     if (checking()) { this.loading = false; return; }
     this.refresh(cx);
     if (this.view === "insights") this.loadStats(cx);
+    // State can't be made while rendering: a timer notices the language change.
+    cx.timer.every(1000, (cx) => { if (language() !== this.lang) { this.makeInputs(); cx.notify(); } });
     // Cheap (summaries are cached): keeps live status and new sessions current.
     cx.timer.every(15000, (cx) => { if (window()?.visible) this.refresh(cx, true); });
     cx.timer.every(60000, (cx) => { if (window()?.visible && this.view === "insights") this.loadStats(cx); });
@@ -144,6 +137,22 @@ export default class ClaudeSessions extends View {
       }
       cx.notify();
     });
+  }
+
+  // The search and note fields. Their placeholders are set once, so they are made again,
+  // keeping what is typed, when the language changes (checked each second in init).
+  makeInputs() {
+    this.lang = language();
+    this.input = InputState.new({ placeholder: tr("Search sessions: title, prompt, folder, branch, id…"), value: this.filter });
+    this.input.on("change", (_e, cx) => {
+      this.filter = this.input.value();
+      if (this.content && this.content.query !== this.filter.trim()) this.content = null;
+      cx.notify();
+    });
+    // Enter searches everything said in every session, not just titles and folders.
+    this.input.on("submit", (_e, cx) => this.searchContent(cx));
+    this.noteInput = InputState.new({ placeholder: tr("A note for this session (only here)…"), value: this.meta[this.selected]?.note ?? "" });
+    this.noteInput.on("change", (_e, cx) => this.setMeta(this.selected, { note: this.noteInput.value() }, cx));
   }
 
   searchContent(cx) {

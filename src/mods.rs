@@ -464,6 +464,9 @@ pub struct Hint {
     /// `pane.go` can give it the keyboard.
     #[serde(default)]
     pub focusable: bool,
+    /// What it is called where people see it, in English (translated when shown).
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 fn parse_link_rules(source: &std::io::Result<String>, link_manifest: bool) -> Result<Vec<links::Rule>, String> {

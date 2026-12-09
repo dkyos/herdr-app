@@ -626,7 +626,8 @@ export class SpaceList {
     return tabs.map(c => {
       const lead = ps.find(p => p.tab === c.id && p.program?.agent) ?? ps.find(p => p.tab === c.id);
       const program = lead?.program;
-      const name = c.named ? c.name : program?.name ?? tr("Terminal");
+      // A mod's tab is named in English when it opens: shown translated.
+      const name = c.named ? (lead?.mod ? tr(c.name) : c.name) : program?.name ?? tr("Terminal");
       const on = w.active && c.active;
       const ink = on ? t.foreground : t.dim;
       return h_flex()

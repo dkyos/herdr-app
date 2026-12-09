@@ -228,7 +228,7 @@ export interface PaneInfo {
   terminal: string | null;
   mod?: string;
   tab: string;
-  /** The terminal's title (what the program set), or the mod's name. */
+  /** The terminal's title (what the program set), or the mod's `title` from mod.json in the current language (else its name). */
   title: string;
   /** The name someone gave it (`pane.rename`), or null. */
   name: string | null;

@@ -9,10 +9,11 @@ const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").repla
 const TAB_HEIGHT = 35;
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
-// title, as the agents list does; a name the person gave stays.
+// title, as the agents list does; a name the person gave stays. A mod's tab is
+// named in English when it opens ("Claude sessions"), so it is shown translated.
 function label(tab, lead) {
   const prog = lead?.program?.name;
-  const base = tab.named ? tab.name : prog ?? tr("Terminal");
+  const base = tab.named ? (lead?.mod ? tr(tab.name) : tab.name) : prog ?? tr("Terminal");
   if (!lead?.program?.agent) return base;
   const live = clean(lead.title);
   // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.

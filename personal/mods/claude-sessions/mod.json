@@ -1,5 +1,6 @@
 {
   "place": "none",
+  "title": "Claude sessions",
   "palette": [
     { "title": "Claude sessions", "command": "tab.new", "args": { "name": "Claude sessions", "mod": "claude-sessions" }, "words": "claude code sessions resume delete history" }
   ]

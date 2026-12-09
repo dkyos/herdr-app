@@ -1092,6 +1092,8 @@ impl AppWindow {
             if settings::get().language != language {
                 #[cfg(target_os = "macos")]
                 crate::macos::refresh_menus(cx);
+                // Mod panes' titles are in the language.
+                self.publish_model(cx);
             }
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
@@ -2176,7 +2178,9 @@ impl AppWindow {
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                        // Its mod.json title in the current language, else the mod's name.
+                        let title = self.folders.get(name.as_str()).and_then(|f| f.hint.title.as_deref()).map(crate::i18n::tr).unwrap_or_else(|| name.clone());
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
