@@ -353,6 +353,14 @@
     "Claude Code sorts the closed sessions into trash, keep and unsure, and moves only the ones you approve": "Claude Code가 닫힌 세션을 버릴 것·둘 것·애매한 것으로 나누고, 승인한 세션만 휴지통으로 옮깁니다",
     "No closed sessions to sort": "정리할 닫힌 세션이 없습니다",
     "Session cleanup": "세션 정리",
-    "Couldn't sum up the sessions": "세션을 요약하지 못했습니다"
+    "Couldn't sum up the sessions": "세션을 요약하지 못했습니다",
+    "{label} · {n}": "{label} · {n}",
+    "Pick:": "고르기:",
+    "Folder gone": "폴더 없음",
+    "Short, no edits": "짧고 수정 없음",
+    "{n} sessions put back": "세션 {n}개를 되돌렸습니다",
+    "Couldn't put the sessions back": "세션을 되돌리지 못했습니다",
+    "Last cleanup {when}: {n} sessions in the Trash": "최근 정리({when}): 휴지통에 세션 {n}개",
+    "Put back": "되돌리기"
   }
 }

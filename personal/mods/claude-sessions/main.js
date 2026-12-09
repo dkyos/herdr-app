@@ -406,6 +406,7 @@ export default class ClaudeSessions extends View {
       this.busy = false;
       this.confirmingMany = false;
       this.refresh(cx, true);
+      this.loadLastTrash(cx);
       cx.notify();
     });
   }
@@ -460,6 +461,7 @@ export default class ClaudeSessions extends View {
       this.busy = false;
       this.confirming = null;
       this.refresh(cx, true);
+      this.loadLastTrash(cx);
       cx.notify();
     });
   }
@@ -533,26 +535,72 @@ export default class ClaudeSessions extends View {
   }
 
   // Cleanup: what's picked, quick picks, and the Trash with an inline confirm.
+  // Ready-made picks: closed sessions (pinned or noted ones never) that match a rule.
+  rules() {
+    const kept = (s) => s.live || this.meta[s.id]?.pin || this.meta[s.id]?.note;
+    const rows = this.visible().filter((s) => !kept(s));
+    return [
+      ["old", "Older than 30 days", rows.filter((s) => Date.now() - s.mtime > 30 * DAY)],
+      ["empty", "No conversation", rows.filter((s) => s.ending === "empty")],
+      ["gone", "Folder gone", rows.filter((s) => s.cwd && !s.folder)],
+      ["short", "Short, no edits", rows.filter((s) => (s.user ?? 0) <= 2 && !s.editCount && !s.commitCount)],
+    ];
+  }
+
+  loadLastTrash(cx) {
+    cx.spawn(async (cx) => {
+      this.lastTrash = await helper(["last-trash"]).catch(() => null);
+      cx.notify();
+    });
+  }
+
+  // The latest move to the Trash, back where it was.
+  restoreLast(cx) {
+    this.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await helper(["restore"]);
+        notify({ title: tr("{n} sessions put back", { n: String(r.back.length) }),
+          body: r.skipped.length ? tr("{n} skipped: {why}", { n: String(r.skipped.length), why: r.skipped[0].error }) : r.back.slice(0, 3).join(", ") });
+      } catch (e) {
+        notify({ title: tr("Couldn't put the sessions back"), body: String(e.message ?? e) });
+      }
+      this.busy = false;
+      this.refresh(cx, true);
+      this.loadLastTrash(cx);
+    });
+  }
+
   cleanupBar(t) {
     const chosen = this.sessions.filter((s) => this.picked.has(s.id));
     const size = chosen.reduce((a, s) => a + (s.disk ?? s.size), 0);
-    const old = (_e, cx) => {
-      for (const s of this.visible()) if (!s.live && Date.now() - s.mtime > 30 * DAY) this.picked.add(s.id);
-      cx.notify();
-    };
+    const chip = (key, label, rows) => h_flex().id(`cs-rule-${key}`).h(22).px(8).items_center().rounded(11).text_size(11)
+      .bg(t.raised).text_color(rows.length ? t.muted : t.dim)
+      .when(rows.length > 0, (el) => el.cursor_pointer().hover((st) => st.text_color(t.foreground))
+        .on_click((_e, cx) => { for (const s of rows) this.picked.add(s.id); this.confirmingMany = false; cx.notify(); }))
+      .child(tr("{label} · {n}", { label: tr(label), n: String(rows.length) }));
+    const last = this.lastTrash;
     return v_flex().flex_none().p(10).gap(8).border_t_1().border_color(t.border)
       .child(h_flex().gap(6).items_center().text_size(12)
         .child(div().flex_1().text_color(t.muted).child(tr("{n} picked · {size}", { n: String(chosen.length), size: bytes(size) })))
-        .child(this.button(t, "cs-pick-old", tr("Older than 30 days"), old))
         .child(this.button(t, "cs-ask-cleanup", this.briefing ? tr("Preparing…") : tr("Ask Claude…"), (_e, cx) => this.askCleanup(cx),
           { disabled: this.briefing, tip: tr("Claude Code sorts the closed sessions into trash, keep and unsure, and moves only the ones you approve") }))
         .child(this.button(t, "cs-pick-none", tr("Clear"), (_e, cx) => { this.picked.clear(); this.confirmingMany = false; cx.notify(); }, { disabled: !chosen.length })))
+      .child(h_flex().gap(5).flex_wrap().items_center()
+        .child(div().text_size(11).text_color(t.dim).child(tr("Pick:")))
+        .children(this.rules().map(([key, label, rows]) => chip(key, label, rows))))
       .child(this.confirmingMany
         ? h_flex().gap(6).items_center()
           .child(div().flex_1().text_size(12).text_color(t.foreground).child(tr("Move {n} sessions to the Trash?", { n: String(chosen.length) })))
           .child(this.button(t, "cs-many-no", tr("Cancel"), (_e, cx) => { this.confirmingMany = false; cx.notify(); }))
           .child(this.button(t, "cs-many-yes", this.busy ? tr("Moving…") : tr("Move to Trash"), (_e, cx) => this.trashPicked(cx), { danger: true, disabled: this.busy }))
-        : this.button(t, "cs-many", tr("Move picked to Trash…"), (_e, cx) => { this.confirmingMany = true; cx.notify(); }, { danger: true, disabled: !chosen.length }));
+        : this.button(t, "cs-many", tr("Move picked to Trash…"), (_e, cx) => { this.confirmingMany = true; cx.notify(); }, { danger: true, disabled: !chosen.length }))
+      .when(Boolean(last), (el) => el.child(h_flex().gap(6).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim)
+          .child(tr("Last cleanup {when}: {n} sessions in the Trash", { when: ago(last.at * 1000), n: String(last.n) })))
+        .child(this.button(t, "cs-restore", tr("Put back"), (_e, cx) => this.restoreLast(cx),
+          { disabled: this.busy, tip: last.titles.join(" · ") }))));
   }
 
   list(t) {
@@ -575,7 +623,7 @@ export default class ClaudeSessions extends View {
             .child(tr("Projects")))
           .child(div().id("cs-clean").h(22).px(7).flex().items_center().rounded(6).text_size(11).cursor_pointer()
             .bg(this.cleaning ? t.selected : t.background).text_color(this.cleaning ? t.foreground : t.dim).hover((st) => st.text_color(t.foreground))
-            .tooltip(tr("Pick sessions to move to the Trash")).on_click((_e, cx) => { this.cleaning = !this.cleaning; this.picked.clear(); this.confirmingMany = false; cx.notify(); })
+            .tooltip(tr("Pick sessions to move to the Trash")).on_click((_e, cx) => { this.cleaning = !this.cleaning; this.picked.clear(); this.confirmingMany = false; if (this.cleaning) this.loadLastTrash(cx); cx.notify(); })
             .child(tr("Clean up")))
           .child(div().id("cs-refresh").size(26).flex().items_center().justify_center().rounded(6).text_color(t.dim)
             .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tr("Refresh"))

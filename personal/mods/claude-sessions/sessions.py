@@ -4,6 +4,8 @@
   sessions.py detail <file> [query] one session's facts and conversation (only matches with query)
   sessions.py search <query>        sessions whose prompts or replies contain the query
   sessions.py trash <file>...       move sessions (and their folders) to the Trash
+  sessions.py last-trash            the latest move to the Trash that can still be undone
+  sessions.py restore               put the sessions of that latest move back
   sessions.py stats [days]          activity over the last <days> days (0: all), JSON
   sessions.py usage                 plan limits: last reading, history, when each runs out
   sessions.py brief [keep-id]...    closed sessions summed up for Claude to sort for cleanup
@@ -734,17 +736,85 @@ def detail(path, limit=300, query=None):
                 total=total, messages=messages[-limit:])
 
 
+TRASH_LOG = os.path.join(os.path.dirname(CACHE), "trashed.json")
+
+
+def trash_log():
+    try:
+        with open(TRASH_LOG, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_trash_log(batches):
+    os.makedirs(os.path.dirname(TRASH_LOG), exist_ok=True)
+    tmp = f"{TRASH_LOG}.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(batches[-20:], f, ensure_ascii=False)
+    os.replace(tmp, TRASH_LOG)
+
+
 def trash_many(paths):
-    """Each session to the Trash; the ones that can't go (open, gone) say why."""
-    done, skipped = [], []
+    """Each session to the Trash; the ones that can't go (open, gone) say why. The move is
+    remembered as one batch, so restore can put it back."""
+    done, skipped, moved = [], [], []
     for p in paths:
         try:
-            done.append(trash(p)["trashed"])
+            r = trash(p)
+            done.append(r["trashed"])
+            moved.append(r["record"])
         except SystemExit as e:
             skipped.append({"path": p, "error": json.loads(str(e)).get("error") if str(e).startswith("{") else str(e)})
         except OSError as e:
             skipped.append({"path": p, "error": str(e)})
+    if moved:
+        save_trash_log(trash_log() + [{"at": int(time.time()), "items": moved}])
     return {"trashed": done, "skipped": skipped}
+
+
+def in_trash(item):
+    return os.path.exists(os.path.join(item["dest"], os.path.basename(item["file"])))
+
+
+def last_trash():
+    """The newest batch with sessions still in the Trash: how many and when."""
+    for b in reversed(trash_log()):
+        n = sum(1 for i in b["items"] if in_trash(i))
+        if n:
+            return {"at": b["at"], "n": n, "titles": [i.get("title") or i["sid"] for i in b["items"] if in_trash(i)][:5]}
+    return None
+
+
+def restore():
+    """The newest batch's sessions back where they were (each one whose place is still free)."""
+    batches = trash_log()
+    while batches and not any(in_trash(i) for i in batches[-1]["items"]):
+        batches.pop()
+    if not batches:
+        raise SystemExit(json.dumps({"error": "nothing to put back"}))
+    batch, back, skipped = batches.pop(), [], []
+    for i in batch["items"]:
+        if not in_trash(i):
+            continue
+        if os.path.exists(i["file"]):
+            skipped.append({"title": i.get("title") or i["sid"], "error": "a session file is in its place"})
+            continue
+        os.makedirs(os.path.dirname(i["file"]), exist_ok=True)
+        shutil.move(os.path.join(i["dest"], os.path.basename(i["file"])), i["file"])
+        kept = os.path.join(i["dest"], i["sid"])
+        if os.path.isdir(kept) and not os.path.exists(i["folder"]):
+            shutil.move(kept, i["folder"])
+        try:
+            os.rmdir(i["dest"])
+        except OSError:
+            pass
+        back.append(i.get("title") or i["sid"])
+    if skipped:
+        batches.append({"at": batch["at"], "items": [i for i in batch["items"] if in_trash(i)]})
+    save_trash_log(batches)
+    return {"back": back, "skipped": skipped}
 
 
 def usage():
@@ -822,7 +892,10 @@ def trash(path):
     folder = path[:-len(".jsonl")]
     if os.path.isdir(folder):
         shutil.move(folder, os.path.join(dest, sid))
-    return {"trashed": dest}
+    info = (load_cache().get(path) or {}).get("info") or {}
+    title = info.get("customTitle") or info.get("title") or info.get("aiTitle")
+    return {"trashed": dest, "record": {"sid": sid, "file": path, "folder": folder, "dest": dest,
+                                        "title": (title or "")[:80] or None}}
 
 
 def main(argv):
@@ -839,6 +912,10 @@ def main(argv):
         result = usage()
     elif cmd == "stats" and len(argv) <= 3:
         result = stats(int(argv[2]) if len(argv) == 3 else 30)
+    elif cmd == "last-trash" and len(argv) == 2:
+        result = last_trash()
+    elif cmd == "restore" and len(argv) == 2:
+        result = restore()
     elif cmd == "brief":
         result = brief(argv[2:])
     elif cmd == "trash" and len(argv) >= 3:
