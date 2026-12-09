@@ -2,16 +2,20 @@
 // limit is used, what's left and when each resets. Claude Code gives these only to its
 // status line, so ~/.claude/statusline-command.sh keeps the latest reading in
 // ~/.cache/claude-usage/usage.json; this reads that file. A window whose reset time has
-// passed reads as reset until the next reply brings a fresh number.
+// passed reads as reset until the next reply brings a fresh number. Each window also gets a
+// small chart of how its use changed over the recent past (across resets), from the readings ~/.claude/herdr-usage-history.sh keeps
+// in ~/.cache/claude-usage/history.jsonl.
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, window, tr } from "herdr";
 
-const READ = ["-c", 'cat "$HOME/.cache/claude-usage/usage.json"'];
+const READ = ["-c", 'd="$HOME/.cache/claude-usage"; cat "$d/usage.json" || exit 1; echo; echo "--history--"; tail -n 4000 "$d/history.jsonl" 2>/dev/null; true'];
+// back: how far the chart looks back, in slots columns (40 minutes and 12 hours each), and
+// how its left end reads; field/resetField: the names in a history line.
 const WINDOWS = [
-  { key: "five_hour", label: "5-hour", short: "5h" },
-  { key: "seven_day", label: "Weekly", short: "7d" },
+  { key: "five_hour", label: "5-hour", short: "5h", back: 24 * 3600, slots: 36, since: ["{n}h ago", 24], field: "h5", resetField: "h5r" },
+  { key: "seven_day", label: "Weekly", short: "7d", back: 14 * 86400, slots: 28, since: ["{n}d ago", 14], field: "d7", resetField: "d7r" },
 ];
 
 // English day names are catalog keys; clock() translates them.
@@ -46,6 +50,7 @@ function ago(sec) {
 export class UsageMeter {
   constructor(cx, live) {
     this.reading = null;
+    this.history = [];
     if (!live) return;
     this.load(cx);
     // The file changes on every reply; the countdowns move every minute.
@@ -58,8 +63,12 @@ export class UsageMeter {
     cx.spawn(async (cx) => {
       try {
         const r = await exec("/bin/sh", READ, { timeout: 5000 });
-        this.reading = r.code === 0 ? JSON.parse(r.stdout) : null;
-      } catch { this.reading = null; }
+        const [now, past = ""] = r.code === 0 ? r.stdout.split("\n--history--\n") : [];
+        this.reading = now ? JSON.parse(now) : null;
+        this.history = past.split("\n").flatMap((line) => {
+          try { const h = JSON.parse(line); return typeof h?.at === "number" ? [h] : []; } catch { return []; }
+        });
+      } catch { this.reading = null; this.history = []; }
       this.loading = false;
       cx.notify();
     });
@@ -78,6 +87,46 @@ export class UsageMeter {
     });
   }
 
+  // Use per slot over the last w.back seconds: the highest reading in the slot, else the last
+  // one before it carried forward (0 once its window has reset). null: nothing recorded yet.
+  slots(w) {
+    const now = Date.now() / 1000, step = w.back / w.slots, start = now - w.back;
+    const points = this.history
+      .filter(h => typeof h[w.field] === "number" && h.at >= start - 8 * 86400)
+      .map(h => ({ at: h.at, used: h[w.field], resets: h[w.resetField] }));
+    if (typeof this.reading?.at === "number" && !w.reset)
+      points.push({ at: this.reading.at, used: w.used, resets: w.resetsAt });
+    points.sort((a, b) => a.at - b.at);
+    let last = null, i = 0;
+    return Array.from({ length: w.slots }, (_, n) => {
+      const from = start + n * step, to = from + step;
+      let top = null;
+      while (i < points.length && points[i].at < to) {
+        last = points[i++];
+        if (last.at >= from) top = Math.max(top ?? 0, last.used);
+      }
+      if (top === null && last) top = typeof last.resets === "number" && last.resets <= from ? 0 : last.used;
+      return { from, used: top === null ? null : Math.min(100, Math.max(0, top)) };
+    });
+  }
+
+  // Columns from w.back ago (left) to now (right), with the two ends named under them.
+  chart(t, w, color) {
+    const slots = this.slots(w);
+    if (!slots.some(s => s.used !== null)) return null;
+    const height = 22;
+    const plot = h_flex().id(`usage-chart-${w.key}`).h(height).w_full().items_end().gap(1)
+      .children(slots.map((s, n) => {
+        const col = v_flex().id(`usage-${w.key}-${n}`).flex_1().min_w(0).h_full().justify_end().rounded(1).bg(t.hover);
+        if (s.used === null) return col.opacity(0.45).tooltip(tr("{time}: no reading", { time: clock(s.from) }));
+        return col.tooltip(tr("{time}: {n}% used", { time: clock(s.from), n: Math.round(s.used) }))
+          .child(div().w_full().rounded(1).bg(color).h(s.used > 0 ? Math.max(1, Math.round(s.used / 100 * height)) : 0));
+      }));
+    return v_flex().gap(2).child(plot)
+      .child(h_flex().justify_between().text_size(10).text_color(t.dim)
+        .child(tr(w.since[0], { n: w.since[1] })).child(tr("now")));
+  }
+
   // Ink stays in text colors; the bar alone turns amber, then red, and the label says so.
   tone(t, used) {
     if (used >= 90) return { bar: t.ansi1 ?? t.blocked, note: tr("almost out") };
@@ -91,6 +140,7 @@ export class UsageMeter {
     const label = tr(w.label);
     const when = w.reset ? tr("reset · waiting for the next reply")
       : typeof w.resetsAt === "number" ? tr("resets {time} · {left}", { time: clock(w.resetsAt), left: until(w.resetsAt) }) : "";
+    const chart = this.chart(t, w, bar);
     return v_flex().gap(4).id(`usage-${w.key}`)
       .tooltip(tr("{label} limit: {used}% used, {left}% left", { label, used: w.used.toFixed(1), left }))
       .child(h_flex().items_center().justify_between().text_size(12)
@@ -100,6 +150,7 @@ export class UsageMeter {
           .child(div().text_color(t.foreground).child(tr("{n}% left", { n: left })))))
       .child(div().h(4).w_full().rounded(2).bg(t.hover)
         .child(div().h_full().rounded(2).bg(bar).w(`${Math.max(w.used > 0 ? 2 : 0, w.used)}%`)))
+      .when(Boolean(chart), el => el.child(chart))
       .when(Boolean(when), el => el.child(div().text_size(11).text_color(t.dim).truncate().child(when)));
   }
 

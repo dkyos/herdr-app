@@ -328,6 +328,8 @@
     "{tokens} tok · {n} prompts": "{tokens} 토큰 · 프롬프트 {n}개",
     "{tokens} tok · {replies} replies": "{tokens} 토큰 · 응답 {replies}개",
     "{window} limit: at this pace it runs out around {time}, before its reset.": "{window} 한도: 이 속도면 초기화 전인 {time}쯤 소진됩니다.",
-    "↵ all text": "↵ 전체 검색"
+    "↵ all text": "↵ 전체 검색",
+    "{time}: {n}% used": "{time}: {n}% 사용",
+    "{time}: no reading": "{time}: 기록 없음"
   }
 }
