@@ -6,6 +6,8 @@
   sessions.py trash <file>...       move sessions (and their folders) to the Trash
   sessions.py stats [days]          activity over the last <days> days (0: all), JSON
   sessions.py usage                 plan limits: last reading, history, when each runs out
+  sessions.py brief [keep-id]...    closed sessions summed up for Claude to sort for cleanup
+                                    (a file under ~/.cache/herdr-claude-sessions; ids kept out)
 
 Sessions are ~/.claude/projects/<project>/<id>.jsonl. Running ones are listed in
 ~/.claude/sessions/<pid>.json. Summaries are cached by file size and mtime.
@@ -388,6 +390,32 @@ def list_sessions():
     # The lists stay with the detail: the list needs only their counts.
     return [{k: v for k, v in s.items() if k not in ("edits", "commits")} | {"commitCount": len(s.get("commits") or [])}
             for s, _ in index()]
+
+
+def brief(keep):
+    """The closed sessions not in `keep` (pinned or noted), one short record each, written to
+    a file Claude Code reads to sort them into trash, keep and unsure. Nothing is deleted
+    here; the brief names `trash` as the only way to move one."""
+    keep, now, out = set(keep), time.time(), []
+    for s, _ in index():
+        if s.get("live") or s["id"] in keep:
+            continue
+        cut = lambda x: (x or "")[:240]
+        out.append({
+            "id": s["id"], "path": s["path"], "title": cut(s.get("title")),
+            "firstPrompt": cut(s.get("firstPrompt")), "lastPrompt": cut(s.get("lastPrompt")),
+            "folder": s.get("cwd"), "folderExists": bool(s.get("folder")), "branch": s.get("branch"),
+            "started": s.get("started"), "ended": s.get("ended"),
+            "daysIdle": int((now - s["mtime"] / 1000) / 86400) if s.get("mtime") else None,
+            "prompts": s.get("user", 0), "replies": s.get("assistant", 0), "edits": s.get("editCount", 0),
+            "commits": len(s.get("commits") or []), "ending": s.get("ending"),
+            "sizeMB": round((s.get("disk") or s.get("size") or 0) / 1e6, 1),
+        })
+    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+    path = os.path.join(os.path.dirname(CACHE), "cleanup-brief.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=1)
+    return {"path": path, "n": len(out), "sizeMB": round(sum(x["sizeMB"] for x in out), 1)}
 
 
 def index():
@@ -811,6 +839,8 @@ def main(argv):
         result = usage()
     elif cmd == "stats" and len(argv) <= 3:
         result = stats(int(argv[2]) if len(argv) == 3 else 30)
+    elif cmd == "brief":
+        result = brief(argv[2:])
     elif cmd == "trash" and len(argv) >= 3:
         result = trash_many(argv[2:])
     else:

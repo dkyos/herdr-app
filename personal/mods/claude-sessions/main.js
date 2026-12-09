@@ -410,6 +410,33 @@ export default class ClaudeSessions extends View {
     });
   }
 
+  // Claude Code in a new tab, given a summary of every closed session (pinned or noted ones
+  // left out) to sort into trash, keep and unsure. It moves nothing before the person says
+  // which, and only with sessions.py trash (to the Trash, never an open session).
+  askCleanup(cx) {
+    const keep = Object.entries(this.meta).filter(([, m]) => m.pin || m.note).map(([id]) => id);
+    this.briefing = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const b = await helper(["brief", ...keep]);
+        if (!b.n) notify({ title: tr("No closed sessions to sort"), body: "" });
+        else {
+          const prompt = [
+            `Help me clean up my old Claude Code sessions. ${b.path} sums up ${b.n} closed sessions (${b.sizeMB} MB; open, pinned and noted ones are left out): title, first and last prompt, folder and whether it still exists, prompts, replies, edits, commits, how it ended, size and days since last use.`,
+            "Sort them into Trash (nothing worth coming back to: empty or trivial, a one-off question answered, abandoned before any edit, superseded by a later session on the same work, its folder gone with nothing to keep), Keep (real work, commits, an unfinished task worth resuming) and Unsure. Give each a one-line reason, and the space Trash would free.",
+            `Show Trash and Unsure as tables and ask me which to move. Only then run: /usr/bin/python3 -I ${script()} trash <path>... with the paths I approved. It moves them to the macOS Trash, where they can be restored, and refuses sessions that are open. Read a session's .jsonl only when its summary isn't enough, and only the part you need. Never delete or move anything any other way.`,
+          ].join("\n\n");
+          run("tab.new", { name: tr("Session cleanup"), folder: home(), argv: ["claude", prompt] });
+        }
+      } catch (e) {
+        notify({ title: tr("Couldn't sum up the sessions"), body: String(e.message ?? e) });
+      }
+      this.briefing = false;
+      cx.notify();
+    });
+  }
+
   resume(s) {
     run("tab.new", { name: (s.title ?? "Claude").slice(0, 40), folder: s.cwd ?? undefined, argv: ["claude", "--resume", s.id] });
   }
@@ -517,6 +544,8 @@ export default class ClaudeSessions extends View {
       .child(h_flex().gap(6).items_center().text_size(12)
         .child(div().flex_1().text_color(t.muted).child(tr("{n} picked · {size}", { n: String(chosen.length), size: bytes(size) })))
         .child(this.button(t, "cs-pick-old", tr("Older than 30 days"), old))
+        .child(this.button(t, "cs-ask-cleanup", this.briefing ? tr("Preparing…") : tr("Ask Claude…"), (_e, cx) => this.askCleanup(cx),
+          { disabled: this.briefing, tip: tr("Claude Code sorts the closed sessions into trash, keep and unsure, and moves only the ones you approve") }))
         .child(this.button(t, "cs-pick-none", tr("Clear"), (_e, cx) => { this.picked.clear(); this.confirmingMany = false; cx.notify(); }, { disabled: !chosen.length })))
       .child(this.confirmingMany
         ? h_flex().gap(6).items_center()
