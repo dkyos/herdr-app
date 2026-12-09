@@ -49,6 +49,7 @@ echo "Copied the layout and mods to $app"
 mkdir -p "$claude" "$HOME/.cache/claude-usage"
 cp "$here/claude/usage-statusline.sh" "$claude/herdr-usage-statusline.sh"
 cp "$here/claude/usage-history.sh" "$claude/herdr-usage-history.sh"
+cp "$here/claude/usage-save.sh" "$claude/herdr-usage-save.sh"
 chmod +x "$claude/herdr-usage-statusline.sh"
 /usr/bin/python3 -I - "$claude/settings.json" "$HOME/.cache/claude-usage/next-command" <<'PY'
 import json, os, sys
@@ -66,7 +67,7 @@ if "herdr-usage-statusline" in cmd:
 # A status line script that saves the reading itself needs no wrapper.
 script = cmd.split()[-1] if cmd else ""
 script = os.path.expanduser(script)
-if script and os.path.isfile(script) and ".cache/claude-usage" in open(script, errors="replace").read():
+if script and os.path.isfile(script) and any(s in open(script, errors="replace").read() for s in (".cache/claude-usage", "herdr-usage-save")):
     print("Status line already saves the reading:", script)
     sys.exit(0)
 with open(nxt, "w", encoding="utf-8") as f:

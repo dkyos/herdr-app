@@ -97,6 +97,15 @@ export class UsageMeter {
     if (typeof this.reading?.at === "number" && !w.reset)
       points.push({ at: this.reading.at, used: w.used, resets: w.resetsAt });
     points.sort((a, b) => a.at - b.at);
+    // Use inside a window only grows: a lower number for the same window is an idle
+    // session's old one (older history has them), so each point is the window's peak so far.
+    const peak = new Map();
+    for (const p of points) {
+      const key = typeof p.resets === "number" ? Math.round(p.resets / 600) : null;
+      if (key === null) continue;
+      p.used = Math.max(p.used, peak.get(key) ?? 0);
+      peak.set(key, p.used);
+    }
     let last = null, i = 0;
     return Array.from({ length: w.slots }, (_, n) => {
       const from = start + n * step, to = from + step;

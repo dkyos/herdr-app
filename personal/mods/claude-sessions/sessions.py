@@ -742,6 +742,11 @@ def usage():
         elapsed = max(60, (now_reading.get("at") or now) - opened)
         pace = used / elapsed  # % per second since the window opened
         points = [(h["at"], h[short]) for h in history if h.get(short + "r") == resets and isinstance(h.get(short), (int, float))]
+        # Use inside a window only grows; a lower number is an idle session's old one.
+        top = 0
+        for i, (at, u) in enumerate(points):
+            top = max(top, u)
+            points[i] = (at, top)
         recent = None
         day_ago = [p for p in points if p[0] >= now - 86400]
         # Only once the readings span an hour: a few minutes' jump says nothing about pace.
