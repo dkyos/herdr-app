@@ -420,7 +420,13 @@ export class SpaceList {
       // The space's tabs under it, in one child so the list's scroll positions stay the same.
       const tabs = this.tabRows(r, t, ps);
       const row = this.row(r, t, fill, fromIndex, sp, tabs.length > 0);
-      return tabs.length && !this.tabsFolded.has(r.w.id) ? v_flex().flex_none().child(row).children(tabs) : row;
+      // Dragging a space over the tabs counts as over their space, as on its row.
+      return tabs.length && !this.tabsFolded.has(r.w.id)
+        ? v_flex().id(`space-wrap-${r.w.id}`).flex_none()
+          .on_mouse_move((_e, cx) => this.dragOver(r.w, sp, cx))
+          .on_mouse_up("left", (_e, cx) => this.dropOn(r.w, cx))
+          .child(row).children(tabs)
+        : row;
     };
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
@@ -583,26 +589,8 @@ export class SpaceList {
         this.pressed = w.id;
         this.over = w.id;
       })
-      .on_mouse_move((_e, cx) => {
-        if (this.pressed === null) return;
-        const source = sp.find(s => s.id === this.pressed);
-        const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
-        if (this.over !== over) {
-          this.over = over;
-          cx.notify();
-        }
-      })
-      .on_mouse_up("left", (_e, cx) => {
-        const from = this.pressed;
-        const over = this.over;
-        this.pressed = null;
-        this.over = null;
-        if (from !== null && over === w.id && from !== w.id) {
-          const index = spaces().findIndex(s => s.id === w.id);
-          if (index !== -1) run("space.move", { id: from, index: index + 1 });
-        } else if (from === w.id) run("space.select", { id: w.id });
-        cx.notify();
-      })
+      .on_mouse_move((_e, cx) => this.dragOver(w, sp, cx))
+      .on_mouse_up("left", (_e, cx) => this.dropOn(w, cx))
       .on_mouse_down("right", () => this.menu(w))
       .child(
         h_flex()
@@ -616,6 +604,31 @@ export class SpaceList {
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(hasTabs, el => el.child(this.tabsToggle(w, t))),
       );
+  }
+
+  // A dragged space over `w`'s row or its tabs: it lands next to `w` (same machine only).
+  dragOver(w, sp, cx) {
+    if (this.pressed === null) return;
+    const source = sp.find(s => s.id === this.pressed);
+    const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
+    if (this.over !== over) {
+      this.over = over;
+      cx.notify();
+    }
+  }
+
+  // Released over `w`: move the dragged space there, or a click on `w` shows it.
+  dropOn(w, cx) {
+    const from = this.pressed;
+    if (from === null) return;
+    const over = this.over;
+    this.pressed = null;
+    this.over = null;
+    if (over === w.id && from !== w.id) {
+      const index = spaces().findIndex(s => s.id === w.id);
+      if (index !== -1) run("space.move", { id: from, index: index + 1 });
+    } else if (from === w.id) run("space.select", { id: w.id });
+    cx.notify();
   }
 
   // A space's tabs (settled ones stay put away), each shown by clicking it: tab.select

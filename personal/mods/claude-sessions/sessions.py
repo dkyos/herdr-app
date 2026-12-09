@@ -26,7 +26,7 @@ CLAUDE = os.path.join(HOME, ".claude")
 PROJECTS = os.path.join(CLAUDE, "projects")
 RUNNING = os.path.join(CLAUDE, "sessions")
 CACHE = os.path.join(HOME, ".cache", "herdr-claude-sessions", "index.json")
-CACHE_VERSION = 12
+CACHE_VERSION = 13
 # User records that aren't the person's prompt: what Claude Code itself sends (a finished
 # background task) or a shell command typed with `!` and its output.
 NOT_PROMPT = ("<task-notification>", "<bash-input>", "<bash-stdout>", "<bash-stderr>", "<local-command-stdout>")
@@ -122,6 +122,8 @@ def scan(path, info, stats, main):
             try:
                 d = json.loads(line)
             except ValueError:
+                continue
+            if not isinstance(d, dict):
                 continue
             kind = d.get("type")
             if main:
@@ -597,6 +599,8 @@ def search(query, limit=200):
     q = query.strip().lower()
     if len(q) < 2:
         return []
+    # The lines are JSON, where " and \ appear escaped: look for that spelling too.
+    escaped = json.dumps(q, ensure_ascii=False)[1:-1]
     out = []
     for s, _ in index():
         hits, snippets = 0, []
@@ -606,11 +610,14 @@ def search(query, limit=200):
             continue
         with f:
             for line in f:
-                if q not in line.lower():  # cheap: most lines never parse
+                low = line.lower()
+                if q not in low and escaped not in low:  # cheap: most lines never parse
                     continue
                 try:
                     d = json.loads(line)
                 except ValueError:
+                    continue
+                if not isinstance(d, dict):
                     continue
                 kind = d.get("type")
                 if kind not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta"):
@@ -655,6 +662,8 @@ def detail(path, limit=300, query=None):
             try:
                 d = json.loads(line)
             except ValueError:
+                continue
+            if not isinstance(d, dict):
                 continue
             kind = d.get("type")
             if kind not in ("user", "assistant") or d.get("isSidechain"):
@@ -723,7 +732,9 @@ def usage():
         with open(os.path.join(USAGE, "history.jsonl"), encoding="utf-8") as f:
             for line in f:
                 try:
-                    history.append(json.loads(line))
+                    h = json.loads(line)
+                    if isinstance(h, dict) and isinstance(h.get("at"), (int, float)):
+                        history.append(h)
                 except ValueError:
                     pass
     except OSError:

@@ -113,7 +113,8 @@ export default class ClaudeSessions extends View {
   }
 
   refresh(cx, quiet = false) {
-    if (this.refreshing) return;
+    // A list already on its way may predate a change (a session just trashed): read again after.
+    if (this.refreshing) { this.refreshAgain = true; return; }
     this.refreshing = true;
     if (!quiet) { this.loading = true; cx.notify(); }
     cx.spawn(async (cx) => {
@@ -130,19 +131,24 @@ export default class ClaudeSessions extends View {
       // The open session changed on disk (a new turn): read it again.
       else if (this.detail && still.mtime !== this.detail.mtime) this.load(still, cx);
       cx.notify();
+      if (this.refreshAgain) { this.refreshAgain = false; this.refresh(cx, true); }
     });
   }
 
+  // One read per range at a time (the minute timer doesn't stack them); a result or an error
+  // for a range no longer shown is dropped.
   loadStats(cx) {
-    const range = this.range;
+    if (this.statsLoading === this.range) return;
+    const range = (this.statsLoading = this.range);
     cx.spawn(async (cx) => {
       try {
         const [s, u] = await Promise.all([helper(["stats", String(range)], 300000), helper(["usage"]).catch(() => null)]);
         if (this.range === range) { this.stats = s; this.statsError = null; }
         this.usage = u;
       } catch (e) {
-        this.statsError = String(e.message ?? e);
+        if (this.range === range) this.statsError = String(e.message ?? e);
       }
+      if (this.statsLoading === range) this.statsLoading = null;
       cx.notify();
     });
   }
@@ -151,10 +157,17 @@ export default class ClaudeSessions extends View {
   // keeping what is typed, when the language changes (checked each second in init).
   makeInputs() {
     this.lang = language();
+    this.input?.release();
+    this.noteInput?.release();
     this.input = InputState.new({ placeholder: tr("Search sessions: title, prompt, folder, branch, id…"), value: this.filter });
     this.input.on("change", (_e, cx) => {
       this.filter = this.input.value();
-      if (this.content && this.content.query !== this.filter.trim()) this.content = null;
+      if (this.content && this.content.query !== this.filter.trim()) {
+        this.content = null;
+        // The detail showed only the messages that matched: back to the whole conversation.
+        const s = this.sessions.find((x) => x.id === this.selected);
+        if (s && this.detail?.query) this.load(s, cx);
+      }
       cx.notify();
     });
     // Enter searches everything said in every session, not just titles and folders.
@@ -163,16 +176,21 @@ export default class ClaudeSessions extends View {
     this.noteInput.on("change", (_e, cx) => this.setMeta(this.selected, { note: this.noteInput.value() }, cx));
   }
 
+  // The newest read wins: one started before a change can't overwrite the one after it.
   loadConfig(cx) {
+    const seq = (this.configSeq = (this.configSeq ?? 0) + 1);
     this.configLoading = true;
     cx.notify();
     cx.spawn(async (cx) => {
+      let config, error = null;
       try {
-        this.config = await helper(["show"], 120000, "config.py");
-        this.configError = null;
+        config = await helper(["show"], 120000, "config.py");
       } catch (e) {
-        this.configError = String(e.message ?? e);
+        error = String(e.message ?? e);
       }
+      if (seq !== this.configSeq) return;
+      if (config) this.config = config;
+      this.configError = error;
       this.configLoading = false;
       cx.notify();
     });
@@ -301,6 +319,7 @@ export default class ClaudeSessions extends View {
     this.selected = id;
     this.confirming = null;
     this.shown = PAGE;
+    this.allFiles = false;
     const s = this.sessions.find((x) => x.id === id);
     if (s) this.load(s, cx);
     else { this.detail = null; this.detailFor = null; }
@@ -365,7 +384,9 @@ export default class ClaudeSessions extends View {
         const r = await helper(["trash", ...chosen.map((s) => s.path)]);
         notify({ title: tr("{n} sessions moved to the Trash", { n: String(r.trashed.length) }),
           body: r.skipped.length ? tr("{n} skipped: {why}", { n: String(r.skipped.length), why: r.skipped[0].error }) : "" });
-        const gone = new Set(chosen.map((s) => s.id));
+        // A session that couldn't go (opened since it was picked) keeps its pin and note.
+        const skipped = new Set(r.skipped.map((x) => x.path));
+        const gone = new Set(chosen.filter((s) => !skipped.has(s.path)).map((s) => s.id));
         this.sessions = this.sessions.filter((s) => !gone.has(s.id));
         for (const id of gone) delete this.meta[id];
         localStorage.setItem(META, JSON.stringify(this.meta));
@@ -647,7 +668,7 @@ export default class ClaudeSessions extends View {
           .text_color(t.muted).cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => { this.shown += PAGE; cx.notify(); })
           .child(from > 0 ? tr("Show {n} earlier messages", { n: Math.min(PAGE, from) }) : tr("{n} earlier messages are not loaded", { n: hidden }))))
-        .children(messages.slice(from).map((m, i) => this.message(t, m, from + i))));
+        .children(messages.slice(from).map((m, i) => this.message(t, m, (d?.total ?? messages.length) - messages.length + from + i))));
   }
 
   // What the session did and how it ended: from the list right away, files and commits once

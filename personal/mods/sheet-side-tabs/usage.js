@@ -51,6 +51,7 @@ export class UsageMeter {
   constructor(cx, live) {
     this.reading = null;
     this.history = [];
+    this.points = {};
     if (!live) return;
     this.load(cx);
     // The file changes on every reply; the countdowns move every minute.
@@ -69,6 +70,7 @@ export class UsageMeter {
           try { const h = JSON.parse(line); return typeof h?.at === "number" ? [h] : []; } catch { return []; }
         });
       } catch { this.reading = null; this.history = []; }
+      this.points = Object.fromEntries(WINDOWS.map(w => [w.key, this.trend(w)]));
       this.loading = false;
       cx.notify();
     });
@@ -87,25 +89,34 @@ export class UsageMeter {
     });
   }
 
+  // The readings of one window kind, oldest first, from the history and the latest reading;
+  // made once per load, not per render. Use inside a window only grows: a lower number for
+  // the same window is an idle session's old one (older history has them), so each point is
+  // its window's peak so far.
+  trend(w) {
+    const since = Date.now() / 1000 - w.back - 8 * 86400;
+    const points = this.history
+      .filter(h => typeof h[w.field] === "number" && h.at >= since)
+      .map(h => ({ at: h.at, used: h[w.field], resets: h[w.resetField] }));
+    const v = this.reading?.rate_limits?.[w.key];
+    if (typeof this.reading?.at === "number" && typeof v?.used_percentage === "number")
+      points.push({ at: this.reading.at, used: v.used_percentage, resets: v.resets_at });
+    points.sort((a, b) => a.at - b.at);
+    const peak = new Map();
+    for (const p of points) {
+      if (typeof p.resets !== "number") continue;
+      const key = Math.round(p.resets / 600);
+      p.used = Math.max(p.used, peak.get(key) ?? 0);
+      peak.set(key, p.used);
+    }
+    return points;
+  }
+
   // Use per slot over the last w.back seconds: the highest reading in the slot, else the last
   // one before it carried forward (0 once its window has reset). null: nothing recorded yet.
   slots(w) {
     const now = Date.now() / 1000, step = w.back / w.slots, start = now - w.back;
-    const points = this.history
-      .filter(h => typeof h[w.field] === "number" && h.at >= start - 8 * 86400)
-      .map(h => ({ at: h.at, used: h[w.field], resets: h[w.resetField] }));
-    if (typeof this.reading?.at === "number" && !w.reset)
-      points.push({ at: this.reading.at, used: w.used, resets: w.resetsAt });
-    points.sort((a, b) => a.at - b.at);
-    // Use inside a window only grows: a lower number for the same window is an idle
-    // session's old one (older history has them), so each point is the window's peak so far.
-    const peak = new Map();
-    for (const p of points) {
-      const key = typeof p.resets === "number" ? Math.round(p.resets / 600) : null;
-      if (key === null) continue;
-      p.used = Math.max(p.used, peak.get(key) ?? 0);
-      peak.set(key, p.used);
-    }
+    const points = this.points[w.key] ?? [];
     let last = null, i = 0;
     return Array.from({ length: w.slots }, (_, n) => {
       const from = start + n * step, to = from + step;

@@ -21,6 +21,7 @@ import re
 import shutil
 import sys
 import time
+from urllib.parse import urlsplit
 
 HOME = os.path.expanduser("~")
 CLAUDE = os.path.join(HOME, ".claude")
@@ -147,6 +148,8 @@ def used_counts():
                     d = json.loads(line)
                 except ValueError:
                     continue
+                if not isinstance(d, dict):
+                    continue
                 at = None
                 ts = d.get("timestamp")
                 if isinstance(ts, str):
@@ -191,6 +194,24 @@ def usage_of(counts, kind, *names):
 
 # ---- Inventory ----------------------------------------------------------------------------
 
+def unique(files):
+    """Each file once, by its real path: a session started in ~ makes ~/.claude its project
+    folder too, and a link points two names at one file."""
+    seen, out = set(), []
+    for scope, path in files:
+        real = os.path.realpath(path)
+        if real not in seen:
+            seen.add(real)
+            out.append((scope, path))
+    return out
+
+
+def project_dirs(folders):
+    """The live folders whose .claude isn't the user's own ~/.claude."""
+    mine = os.path.realpath(CLAUDE)
+    return [f for f in folders if os.path.realpath(os.path.join(f, ".claude")) != mine]
+
+
 def settings_files(folders):
     files = [("user", USER_SETTINGS), ("local", LOCAL_SETTINGS)]
     for folder in folders:
@@ -198,7 +219,7 @@ def settings_files(folders):
         files.append(("projectLocal", os.path.join(folder, ".claude", "settings.local.json")))
     if os.path.exists(MANAGED):
         files.append(("managed", MANAGED))
-    return files
+    return unique(files)
 
 
 def memory_files(folders):
@@ -208,7 +229,7 @@ def memory_files(folders):
         files.append(("project", os.path.join(folder, ".claude", "CLAUDE.md")))
         files.append(("projectLocal", os.path.join(folder, "CLAUDE.local.md")))
     out = []
-    for scope, path in files:
+    for scope, path in unique(files):
         try:
             with open(path, encoding="utf-8") as f:
                 text = f.read()
@@ -342,11 +363,23 @@ def hook_entries(table, source, file, plugin_root=None, editable=True, active=Tr
     return out
 
 
+def safe_url(url):
+    """The URL without what may carry a key: no user:password, query or fragment, and a long
+    path segment with digits in it (".../s/<key>/mcp") shown as "…"."""
+    try:
+        u = urlsplit(str(url))
+        port = f":{u.port}" if u.port else ""
+    except ValueError:
+        return "…"
+    parts = ["…" if len(p) >= 16 and any(c.isdigit() for c in p) else p for p in u.path.split("/")]
+    return f"{u.scheme}://{u.hostname or ''}{port}{'/'.join(parts)}" if u.scheme else "…"
+
+
 def server_entry(name, spec, source, active=True):
     kind = spec.get("type") or ("stdio" if spec.get("command") else "http")
     target = spec.get("command") or spec.get("url") or ""
     if spec.get("url"):
-        target = target.split("?")[0]  # a query string may carry a key
+        target = safe_url(spec["url"])
     found = None
     if spec.get("command"):
         cmd = spec["command"]
@@ -420,7 +453,7 @@ def show():
     items = markdown_items(os.path.join(CLAUDE, "skills"), "skill", "user") + \
         markdown_items(os.path.join(CLAUDE, "commands"), "command", "user") + \
         markdown_items(os.path.join(CLAUDE, "agents"), "agent", "user")
-    for folder in folders:
+    for folder in project_dirs(folders):
         src = f"project:{short(folder)}"
         items += markdown_items(os.path.join(folder, ".claude", "skills"), "skill", src) + \
             markdown_items(os.path.join(folder, ".claude", "commands"), "command", src) + \
@@ -551,11 +584,22 @@ def backup(path):
 
 
 def write_json(path, data):
+    """Replaced in one step, through a link (a dotfiles repo), keeping the file's mode."""
+    path = os.path.realpath(path)
     tmp = f"{path}.herdr.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 def set_plugin(key, on):
@@ -571,7 +615,7 @@ def set_plugin(key, on):
 def hooks_off(ids):
     ids = set(ids)
     kept = stash()
-    done, backups = [], []
+    done, backups, writes = [], [], []
     for path, source in ((USER_SETTINGS, "user"), (LOCAL_SETTINGS, "local")):
         data = read_json(path)
         if not isinstance(data, dict) or not isinstance(data.get("hooks"), dict):
@@ -586,6 +630,7 @@ def hooks_off(ids):
                     if hid in ids:
                         g["hooks"].remove(h)
                         kept.append({"id": hid, "file": path, "source": source, "event": event, "matcher": matcher,
+                                     "hasMatcher": "matcher" in g,
                                      "hook": h, "at": int(time.time())})
                         done.append(hid)
                         changed = True
@@ -594,12 +639,25 @@ def hooks_off(ids):
             if not groups:
                 del data["hooks"][event]
         if changed:
-            backups.append(short(backup(path)))
             if not data["hooks"]:
                 del data["hooks"]
-            write_json(path, data)
+            writes.append((path, data))
+    if not writes:
+        return {"off": done, "backups": backups}
+    # The stash first: a hook taken out of settings is always somewhere to put back from.
     os.makedirs(STATE, exist_ok=True)
+    before = stash()
     write_json(STASH, kept)
+    written = 0
+    try:
+        for path, data in writes:
+            backups.append(short(backup(path)))
+            write_json(path, data)
+            written += 1
+    except BaseException:
+        if not written:  # nothing taken out after all: the stash goes back as it was
+            write_json(STASH, before)
+        raise
     return {"off": done, "backups": backups}
 
 
@@ -620,7 +678,9 @@ def hooks_on(ids):
             groups = table.setdefault(e["event"], [])
             group = next((g for g in groups if g.get("matcher", "") == e["matcher"]), None)
             if group is None:
-                group = {"hooks": []} if e["matcher"] in ("", None) else {"matcher": e["matcher"], "hooks": []}
+                # A group that had a matcher, even "", gets it back as it was.
+                had = e.get("hasMatcher", e["matcher"] not in ("", None))
+                group = {"matcher": e["matcher"], "hooks": []} if had else {"hooks": []}
                 groups.append(group)
             group.setdefault("hooks", []).append(e["hook"])
             done.append(e["id"])
