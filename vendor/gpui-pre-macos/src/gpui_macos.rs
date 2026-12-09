@@ -43,7 +43,7 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use events::{OptionAsAlt, option_as_alt, set_option_as_alt};
-pub use platform::MacPlatform;
+pub use platform::{MacPlatform, set_windows_menu_name};
 
 trait BoolExt {
     fn to_objc(self) -> Bool;

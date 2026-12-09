@@ -25,7 +25,11 @@ struct Catalog {
     texts: HashMap<String, String>,
 }
 
-static LOADED: Mutex<Option<HashMap<String, Arc<Catalog>>>> = Mutex::new(None);
+/// Each language's catalog once read; `None` for one that can't be read, so a broken file
+/// isn't read again (and warned about) on every lookup until `reload`.
+static LOADED: Mutex<Option<HashMap<String, Option<Arc<Catalog>>>>> = Mutex::new(None);
+/// The languages to choose from, once listed (a mod may ask on every render).
+static LIST: Mutex<Option<Vec<Value>>> = Mutex::new(None);
 
 fn user_dir() -> PathBuf {
     crate::mods::app_dir().join("i18n")
@@ -69,16 +73,36 @@ fn catalog(code: &str) -> Option<Arc<Catalog>> {
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     let cache = loaded.get_or_insert_with(HashMap::new);
     if let Some(c) = cache.get(code) {
-        return Some(c.clone());
+        return c.clone();
     }
-    let c = Arc::new(load(code)?);
+    let c = load(code).map(Arc::new);
     cache.insert(code.to_owned(), c.clone());
-    Some(c)
+    c
 }
 
-/// Reads the catalogs again on next use (after settings.json or a catalog changed).
+/// Reads the catalogs and the list of languages again on next use (after settings.json or
+/// a catalog changed).
 pub fn reload() {
     *LOADED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *LIST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// A language that can be shown: English, or one whose catalog reads.
+pub fn usable(code: &str) -> bool {
+    code == ENGLISH || (known(code) && catalog(code).is_some())
+}
+
+/// When the personal catalogs last changed: the newest of <app home>/i18n and its files
+/// (the folder's own time covers a removed file).
+pub fn stamp() -> Option<std::time::SystemTime> {
+    let dir = user_dir();
+    let mut newest = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
+            newest = newest.max(Some(t));
+        }
+    }
+    newest
 }
 
 /// English, or a language with a shipped or personal catalog.
@@ -91,6 +115,15 @@ pub fn known(code: &str) -> bool {
 
 /// Every language to choose from: code, its own name and its flag, English first.
 pub fn languages() -> Vec<Value> {
+    if let Some(list) = LIST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return list.clone();
+    }
+    let list = scan_languages();
+    *LIST.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.clone());
+    list
+}
+
+fn scan_languages() -> Vec<Value> {
     let mut codes: BTreeMap<String, ()> = BTreeMap::new();
     for (file, _) in LANGUAGES {
         if let Some(code) = file.strip_suffix(".json") {
@@ -133,7 +166,7 @@ pub fn translate_in(code: &str, text: &str, values: Option<&Map<String, Value>>)
 
 /// `text` in the language showing now.
 pub fn tr(text: &str) -> String {
-    translate_in(&current(), text, None)
+    translate_in(&crate::settings::get().language, text, None)
 }
 
 fn fill(text: &str, values: &Map<String, Value>) -> String {

@@ -1567,7 +1567,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("tr", |a| {
             let text = a.string(0)?.to_owned();
             let values = a.get(1).filter(|v| !v.is_null()).map(from_host);
-            Ok(crate::i18n::translate_in(&crate::i18n::current(), &text, values.as_ref().and_then(Value::as_object)).into())
+            Ok(crate::i18n::translate_in(&crate::settings::get().language, &text, values.as_ref().and_then(Value::as_object)).into())
         })
         .function("language", |_| Ok(crate::i18n::current().into()))
         .function("languages", |_| Ok(to_host(&Value::Array(crate::i18n::languages()))))

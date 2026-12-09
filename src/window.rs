@@ -437,11 +437,15 @@ struct Drag {
 #[derive(Default)]
 struct Watched {
     settings: Option<SystemTime>,
+    /// The personal catalogs (<app home>/i18n): a change shows at once, without a restart.
+    i18n: Option<SystemTime>,
     keys: Option<SystemTime>,
     programs: Option<SystemTime>,
 }
 
 pub struct AppWindow {
+    /// A personal catalog changed since the last look (see `Watched::i18n`).
+    words_changed: bool,
     core: Arc<Core>,
     runtime: Option<Rc<ShellRuntime>>,
     restarting_mods: bool,
@@ -590,6 +594,7 @@ impl AppWindow {
         mods::note_fonts(cx);
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let mut w = AppWindow {
+            words_changed: false,
             core,
             runtime,
             restarting_mods: false,
@@ -1108,6 +1113,12 @@ impl AppWindow {
     fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
         let s_time = mtime(&settings::path());
         let settings_changed = s_time.is_none() || s_time != self.watched.settings;
+        let i_time = crate::i18n::stamp();
+        if i_time != self.watched.i18n {
+            self.watched.i18n = i_time;
+            crate::i18n::reload();
+            self.words_changed = true;
+        }
         if settings_changed {
             crate::i18n::reload();
             let loaded = settings::load_person();
@@ -1157,6 +1168,14 @@ impl AppWindow {
 
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (settings_changed, programs_changed) = self.read_config(cx);
+        if std::mem::take(&mut self.words_changed) && !settings_changed {
+            // A catalog changed and the language didn't: show its new words everywhere.
+            #[cfg(target_os = "macos")]
+            crate::macos::refresh_menus(cx);
+            self.publish_model(cx);
+            self.refresh_mods(cx);
+            window.refresh();
+        }
         if settings_changed {
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
@@ -4046,10 +4065,11 @@ impl AppWindow {
             }
             "app.language" => {
                 let code = Self::arg(a, "code").unwrap_or_default().to_owned();
-                if !crate::i18n::known(&code) {
+                crate::i18n::reload();
+                // Its catalog must read too, or every text would stay English under its name.
+                if !crate::i18n::usable(&code) {
                     return self.fail(format!("no language {code:?}"));
                 }
-                crate::i18n::reload();
                 self.write_person(|p| p.language = (code != crate::i18n::ENGLISH).then_some(code), window, cx);
             }
             "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" => {
@@ -4636,7 +4656,7 @@ impl AppWindow {
             invalidate_asset(&path, window, cx);
         }
         let top = |p: &std::path::PathBuf| p.components().next().and_then(|c| c.as_os_str().to_str().map(str::to_owned)).unwrap_or_default();
-        if changed.iter().any(|p| matches!(top(p).as_str(), "settings.json" | "keys.json" | "programs.json" | "themes")) {
+        if changed.iter().any(|p| matches!(top(p).as_str(), "settings.json" | "keys.json" | "programs.json" | "themes" | "i18n")) {
             self.reload_config(window, cx);
         }
         // The theme showing may be the file that changed.

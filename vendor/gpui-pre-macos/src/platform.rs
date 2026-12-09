@@ -298,7 +298,10 @@ impl MacPlatform {
                 menu_item.setSubmenu(Some(&menu));
                 application_menu.addItem(&menu_item);
 
-                if menu_config.name == "Window" {
+                // HERDR: the windows menu may carry a translated title.
+                if menu_config.name == "Window"
+                    || WINDOWS_MENU_NAME.with(|n| *n.borrow() == menu_config.name.as_ref())
+                {
                     let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
                     let _: () = msg_send![app, setWindowsMenu: &*menu];
                 }
@@ -1682,4 +1685,14 @@ unsafe extern "C" {
     // HERDR: match all TIS IME source types (including ASCII-capable IMEs like Vietnamese Telex).
     pub(super) static kTISTypeKeyboardInputMethodWithoutModes: CFStringRef;
     pub(super) static kTISTypeKeyboardInputMethodModeEnabled: CFStringRef;
+}
+
+thread_local! {
+    static WINDOWS_MENU_NAME: std::cell::RefCell<String> = std::cell::RefCell::new("Window".to_owned());
+}
+
+/// HERDR: the title of the menu macOS gets as the app's windows menu (tiling, the window
+/// list), for an app that shows "Window" translated.
+pub fn set_windows_menu_name(name: &str) {
+    WINDOWS_MENU_NAME.with(|n| *n.borrow_mut() = name.to_owned());
 }

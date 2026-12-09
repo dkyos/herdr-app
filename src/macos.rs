@@ -34,8 +34,13 @@ pub fn refresh_menus(cx: &mut App) {
 /// An item that runs a command as keys.json names it (`pane.split:right`).
 /// It is the same action as the key's, so the item shows the person's key.
 fn command(title: &str, command: &str) -> MenuItem {
+    command_as(crate::i18n::tr(title), command)
+}
+
+/// A menu item titled exactly `title`.
+fn command_as(title: String, command: &str) -> MenuItem {
     MenuItem::Action {
-        name: crate::i18n::tr(title).into(),
+        name: title.into(),
         action: action(command).unwrap_or_else(|| Box::new(ShellAction::new(command.to_owned()))),
         os_action: None,
         checked: false,
@@ -61,12 +66,16 @@ pub fn dispatch_edit(action: &ShellAction, terminal_focused: bool, window: &mut 
     true
 }
 
-/// GPUI registers the menu named "Window" as the app's windows menu, so
-/// macOS adds its own window items there (tiling, the window list).
+/// GPUI registers the menu named "Window" (or its translation, through
+/// `set_windows_menu_name`) as the app's windows menu, so macOS adds its own window items
+/// there (tiling, the window list).
 pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
+    let window_menu = crate::i18n::tr("Window");
+    gpui_macos::set_windows_menu_name(&window_menu);
+    // A layout's name is the person's own: shown as it is, never looked up in a catalog.
     let layout_items = layouts
         .iter()
-        .map(|name| command(name, &format!("layout.switch:{name}")).checked(Some(name.as_str()) == shown))
+        .map(|name| command_as(name.clone(), &format!("layout.switch:{name}")).checked(Some(name.as_str()) == shown))
         .chain([MenuItem::separator(), command("Next Layout", "layout.switch")]);
     vec![
         Menu::new(crate::i18n::tr("Herdr")).items([
@@ -114,7 +123,7 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             MenuItem::separator(),
             command("Command Palette…", "app.palette"),
         ]),
-        Menu::new(crate::i18n::tr("Window")).items([
+        Menu::new(window_menu).items([
             command("Minimize", "window.minimize"),
             command("Zoom", "window.maximize"),
             MenuItem::separator(),
