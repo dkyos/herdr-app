@@ -13,18 +13,22 @@ mods_only=
 [ "${1-}" = --mods-only ] && mods_only=1
 
 # A copy edited in place and not yet brought back here is kept under backup/<time>/ before
-# it is replaced, so installing the app mid-edit loses nothing.
+# it is replaced, so installing the app mid-edit loses nothing. .installed/ holds what was
+# installed last: a live copy still equal to it is only out of date, not edited.
 backup="$app/backup/$(date +%Y%m%d-%H%M%S)"
 kept=
 put() { # put <file> <dir>
   dst="$2/$(basename "$1")"
-  if [ -f "$dst" ] && ! cmp -s "$1" "$dst"; then
-    rel=${dst#"$app"/}
+  rel=${dst#"$app"/}
+  last="$app/.installed/$rel"
+  if [ -f "$dst" ] && ! cmp -s "$1" "$dst" && ! cmp -s "$dst" "$last" 2>/dev/null; then
     mkdir -p "$backup/$(dirname "$rel")"
     cp "$dst" "$backup/$rel"
     kept=1
   fi
   cp "$1" "$2/"
+  mkdir -p "$(dirname "$last")"
+  cp "$1" "$last"
 }
 mkdir -p "$app/mods"
 for m in sheet-side-tabs claude-sessions; do
@@ -36,23 +40,32 @@ done
 # The personal mods' words in other languages (the app's own catalogs ship with it).
 mkdir -p "$app/i18n"
 for f in "$here/i18n/"*.json; do put "$f" "$app/i18n"; done
-if [ -n "$kept" ]; then echo "Kept the copies that differed from this checkout in $backup"; fi
+if [ -n "$kept" ]; then echo "Kept the copies edited in place in $backup"; fi
+
+# The scripts that save Claude Code's plan-limit reading, updated with the mods (a status
+# line of your own may call them directly).
+mkdir -p "$claude" "$HOME/.cache/claude-usage"
+cp "$here/claude/usage-statusline.sh" "$claude/herdr-usage-statusline.sh"
+cp "$here/claude/usage-history.sh" "$claude/herdr-usage-history.sh"
+cp "$here/claude/usage-save.sh" "$claude/herdr-usage-save.sh"
+chmod +x "$claude/herdr-usage-statusline.sh"
 if [ -n "$mods_only" ]; then
-  echo "Updated the personal mods and their words in $app"
+  echo "Updated the personal mods, their words and the usage scripts"
   exit 0
 fi
 mkdir -p "$app/layouts"
 cp "$here/layouts/main-tabs.json" "$app/layouts/"
 echo "Copied the layout and mods to $app"
 
-# The Claude usage reading: Claude Code gives rate_limits only to its status line.
-mkdir -p "$claude" "$HOME/.cache/claude-usage"
-cp "$here/claude/usage-statusline.sh" "$claude/herdr-usage-statusline.sh"
-cp "$here/claude/usage-history.sh" "$claude/herdr-usage-history.sh"
-cp "$here/claude/usage-save.sh" "$claude/herdr-usage-save.sh"
-chmod +x "$claude/herdr-usage-statusline.sh"
-/usr/bin/python3 -I - "$claude/settings.json" "$HOME/.cache/claude-usage/next-command" <<'PY'
-import json, os, sys
+# The Claude usage reading: Claude Code gives rate_limits only to its status line. The
+# status line you had is kept in ~/.claude/herdr-usage-next-command (not the cache, which
+# may be cleared) and run after the reading is saved.
+old_next="$HOME/.cache/claude-usage/next-command"
+if [ -f "$old_next" ] && [ ! -f "$claude/herdr-usage-next-command" ]; then
+  cp "$old_next" "$claude/herdr-usage-next-command"
+fi
+/usr/bin/python3 -I - "$claude/settings.json" "$claude/herdr-usage-next-command" <<'PY'
+import json, os, shutil, sys, tempfile
 path, nxt = sys.argv[1], sys.argv[2]
 wrapper = "sh ~/.claude/herdr-usage-statusline.sh"
 settings = {}
@@ -72,13 +85,24 @@ if script and os.path.isfile(script) and any(s in open(script, errors="replace")
     sys.exit(0)
 with open(nxt, "w", encoding="utf-8") as f:
     f.write(cmd)
-if os.path.exists(path):
-    os.replace(path, path + ".before-herdr-usage")
+# Written through a link (a dotfiles repo) and replaced in one step, so Claude Code never
+# reads a half-written file.
+real = os.path.realpath(path)
+if os.path.exists(real):
+    shutil.copy2(real, path + ".before-herdr-usage")
     print("Saved the old settings as", path + ".before-herdr-usage")
 settings["statusLine"] = {**line, "type": "command", "command": wrapper}
-with open(path, "w", encoding="utf-8") as f:
-    json.dump(settings, f, indent=2, ensure_ascii=False)
-    f.write("\n")
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".settings.", suffix=".tmp")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(settings, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    if os.path.exists(real):
+        shutil.copymode(real, tmp)
+    os.replace(tmp, real)
+except BaseException:
+    os.unlink(tmp)
+    raise
 print("Status line now saves the reading" + (" and then runs: " + cmd if cmd else ""))
 PY
 

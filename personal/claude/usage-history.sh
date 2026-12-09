@@ -2,7 +2,7 @@
 # Appends Claude Code's plan-limit reading (~/.cache/claude-usage/usage.json) to
 # history.jsonl when it changed: {"at", "h5", "h5r", "d7", "d7r"} (used % and reset time of
 # the 5-hour and weekly windows). claude-sessions draws the trend and forecast from it.
-# Run by the status line right after it saved usage.json.
+# Run by herdr-usage-save.sh right after it saved usage.json, inside its lock.
 dir="$HOME/.cache/claude-usage"
 [ -f "$dir/usage.json" ] || exit 0
 if command -v jq >/dev/null 2>&1; then

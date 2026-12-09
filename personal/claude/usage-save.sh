@@ -6,8 +6,18 @@
 # (a tab switch, a resize), and that one still holds the numbers from its last reply. So a
 # window's reading is kept unless the new one is at least as fresh: a later window (a later
 # resets_at), or the same window used as much or more, since use inside a window only grows.
+# Nothing is written when nothing changed, so "at" is when the numbers last moved.
 dir="$HOME/.cache/claude-usage"
 mkdir -p "$dir"
+# Sessions redraw together (a resize): one at a time reads, merges and writes, or a stale
+# reading could land last. A lock left by a killed run is taken over after about 2 seconds.
+lock="$dir/.lock" tries=0
+until mkdir "$lock" 2>/dev/null; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 40 ]; then rmdir "$lock" 2>/dev/null; tries=0; fi
+  sleep 0.05
+done
+trap 'rmdir "$lock" 2>/dev/null' EXIT
 old="$dir/usage.json"
 [ -f "$old" ] || old=/dev/null
 tmp="$dir/usage.$$.tmp"
@@ -25,7 +35,7 @@ if command -v jq >/dev/null 2>&1; then
     | (.rate_limits + {five_hour: keep(.rate_limits.five_hour; $o.five_hour),
                        seven_day: keep(.rate_limits.seven_day; $o.seven_day)}
        | with_entries(select(.value != null))) as $m
-    | select($m == .rate_limits or $m != $o)
+    | select($m != $o)
     | {rate_limits: $m, model: .model.display_name, session_id, at: (now | floor)}' > "$tmp" 2>/dev/null &&
     mv -f "$tmp" "$dir/usage.json"
 elif xcode-select -p >/dev/null 2>&1; then
@@ -55,7 +65,7 @@ merged = dict(new)
 for k in ("five_hour", "seven_day"):
     merged[k] = keep(new.get(k), old.get(k))
 merged = {k: v for k, v in merged.items() if v is not None}
-if merged != new and merged == old:
+if merged == old:
     sys.exit(1)
 print(json.dumps({"rate_limits": merged, "model": (d.get("model") or {}).get("display_name"),
                   "session_id": d.get("session_id"), "at": int(time.time())}))' "$old" > "$tmp" 2>/dev/null &&
