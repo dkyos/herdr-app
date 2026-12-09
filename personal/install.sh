@@ -12,15 +12,31 @@ claude="$HOME/.claude"
 mods_only=
 [ "${1-}" = --mods-only ] && mods_only=1
 
+# A copy edited in place and not yet brought back here is kept under backup/<time>/ before
+# it is replaced, so installing the app mid-edit loses nothing.
+backup="$app/backup/$(date +%Y%m%d-%H%M%S)"
+kept=
+put() { # put <file> <dir>
+  dst="$2/$(basename "$1")"
+  if [ -f "$dst" ] && ! cmp -s "$1" "$dst"; then
+    rel=${dst#"$app"/}
+    mkdir -p "$backup/$(dirname "$rel")"
+    cp "$dst" "$backup/$rel"
+    kept=1
+  fi
+  cp "$1" "$2/"
+}
 mkdir -p "$app/mods"
 for m in sheet-side-tabs claude-sessions; do
   mkdir -p "$app/mods/$m"
-  cp "$here/mods/$m/"*.js "$here/mods/$m/mod.json" "$app/mods/$m/"
-  if [ -f "$here/mods/$m/sessions.py" ]; then cp "$here/mods/$m/sessions.py" "$app/mods/$m/"; fi
+  for f in "$here/mods/$m/"*.js "$here/mods/$m/mod.json" "$here/mods/$m/sessions.py"; do
+    if [ -f "$f" ]; then put "$f" "$app/mods/$m"; fi
+  done
 done
 # The personal mods' words in other languages (the app's own catalogs ship with it).
 mkdir -p "$app/i18n"
-cp "$here/i18n/"*.json "$app/i18n/"
+for f in "$here/i18n/"*.json; do put "$f" "$app/i18n"; done
+if [ -n "$kept" ]; then echo "Kept the copies that differed from this checkout in $backup"; fi
 if [ -n "$mods_only" ]; then
   echo "Updated the personal mods and their words in $app"
   exit 0
