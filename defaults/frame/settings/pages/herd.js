@@ -508,7 +508,7 @@ export const herdPage = {
         } : undefined))
         .child(this.button(t, "st-device-no-expiry", "Remove expiry", canChange
           ? (_e, cx) => access(expiryKey, ["--no-expiry"], cx) : undefined)) : div();
-      accessRows.push(this.row(t, days ? "Access ends in " + days + (days === 1 ? " day" : " days") : "Access expired", "", expiry));
+      accessRows.push(this.row(t, days ? tr(days === 1 ? "Access ends in {n} day" : "Access ends in {n} days", { n: days }) : "Access expired", "", expiry));
       if (error(expiryKey)) accessRows.push(div().px(16).py(8).child(this.notice(t, error(expiryKey))));
     }
     return v_flex().gap(20)
@@ -518,7 +518,7 @@ export const herdPage = {
         .child(this.button(t, "st-device-copy", this.copied === key ? "Copied" : "Copy",
           (_e, cx) => this.copyHerdText(key, cx))))]))
       .when(this.herd.admin, el => el.child(this.herdDanger(t, "Remove from herd",
-        "Remove " + member.name + "? This device will need a new invite to rejoin.",
+        tr("Remove {name}? This device will need a new invite to rejoin.", { name: member.name }),
         ["machine", "rm", member.key])));
   },
 
@@ -587,7 +587,7 @@ export const herdPage = {
           .when(Boolean(this.herd?.own_name), el => el.child(this.pill(t, "This computer"))))
         .child(h_flex().gap(6).items_center().flex_wrap().text_size(11.5).text_color(t.muted)
           .when(Boolean(activeWsl), el => el.child(tr("WSL ({name}) ·", { name: activeWsl })))
-          .when(connected || !hasWsl, el => el.child(tr("Connected ·")))
+          .when(connected || !hasWsl, el => el.child(tr("Connected") + " ·"))
           .child(div().font_family(MONO).child(version ? "hc " + version : "hc version unknown"))
           .when(pendingRestart, el => el.child(tr("· Restart to switch to {name}", { name: selectedWsl ?? "Windows" })))))
       .child(div().flex_none().child(localControl));

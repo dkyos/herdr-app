@@ -13,7 +13,7 @@ import { privacyPage } from "./pages/privacy.js";
 const sections = () => [
   { id: "look", title: tr("Look"), icon: "palette" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: tr("Keyboard"), icon: "keyboard" }] : []),
-  { id: "machines", title: herdEnabled() ? "Your herd" : "Machines", icon: "server" },
+  { id: "machines", title: tr(herdEnabled() ? "Your herd" : "Machines"), icon: "server" },
   { id: "alerts", title: tr("Alerts"), icon: "bell" },
   { id: "updates", title: tr("Updates"), icon: "refresh" },
   { id: "privacy", title: tr("Privacy"), icon: "shield" },

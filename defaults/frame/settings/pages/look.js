@@ -171,7 +171,7 @@ export const lookPage = {
     return v_flex()
       .w_full()
       .child(h_flex().px(16).pt(10).gap(8).flex_wrap().items_center()
-        .child(div().text_size(12).font_medium().text_color(t.muted).child(`${title} options`))
+        .child(div().text_size(12).font_medium().text_color(t.muted).child(tr("{title} options", { title })))
         .child(div().text_size(12).text_color(t.muted).child(tr("Only affects this layout."))))
       .child(this.rows(t, entries.map(([key, option]) => {
         const id = `st-opt-${key}`;
@@ -179,7 +179,7 @@ export const lookPage = {
         const availability = Object.hasOwn(unavailable, key) ? unavailable[key] : null;
         const blocked = availability?.blocked ?? {};
         const missing = [...new Set(Object.values(blocked).flat())].join(", ");
-        const description = [option.description, missing && tr("Requires mod: {mods}.", { mods: missing })].filter(Boolean).join(" ");
+        const description = [option.description && tr(option.description), missing && tr("Requires mod: {mods}.", { mods: missing })].filter(Boolean).join(" ");
         const isSwitch = option.kind === "switch";
         const choose = (value, cx) => change(key, () => isSwitch ? value === "on" : value, cx);
         if (isSwitch && !availability) {
@@ -209,7 +209,7 @@ export const lookPage = {
             .id(`${id}-${index}`)
             .max_w(240)
             .truncate()
-            .tooltip(label)
+            .tooltip(tr(label))
             .px(12)
             .py(4)
             .rounded(6)
@@ -219,7 +219,7 @@ export const lookPage = {
             .when(enabled, (el) => el.cursor_pointer()
               .hover((s) => s.bg(t.controlHover).text_color(t.foreground))
               .on_click((_e, cx) => choose(value, cx)))
-            .child(label);
+            .child(tr(label));
         }),
       );
   },

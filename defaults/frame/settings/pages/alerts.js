@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { MONO } from "../ui.js";
-import { playSound, run, window } from "herdr";
+import { playSound, run, window, tr } from "herdr";
 
 export const alertsPage = {
   alerts(t) {

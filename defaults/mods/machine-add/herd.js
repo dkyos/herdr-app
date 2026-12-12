@@ -1,6 +1,9 @@
 import { div, PathBuilder, svg } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { exec, run, setShared, window } from "herdr";
+import { exec, run, setShared, tr, window } from "herdr";
+
+// Words in the language showing now; elements and numbers pass through.
+const T = (words) => typeof words === "string" ? tr(words) : words;
 
 async function core(args, timeout = 15000) {
   const result = await exec("hc", ["--json", ...args], { timeout });
@@ -12,7 +15,7 @@ async function core(args, timeout = 15000) {
 }
 
 function text(t, content) {
-  return div().text_size(12.5).line_height("18px").text_color(t.muted).child(content);
+  return div().text_size(12.5).line_height("18px").text_color(t.muted).child(T(content));
 }
 
 function button(t, id, label, action, { primary = false, selected = false, disabled = false } = {}) {
@@ -23,7 +26,7 @@ function button(t, id, label, action, { primary = false, selected = false, disab
     .text_size(12).font_medium()
     .when(disabled, el => el.opacity(0.45))
     .when(!disabled, el => el.cursor_pointer().hover(s => primary ? s.opacity(0.9) : s.bg(t.controlHover)).on_click(action))
-    .child(label);
+    .child(T(label));
 }
 
 function card(t) {
@@ -53,7 +56,7 @@ function qrGeometry(svgSource) {
 
 function remaining(expires) {
   const seconds = Math.max(0, Math.ceil(expires - Date.now() / 1000));
-  return seconds ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : "Expired";
+  return seconds ? Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : tr("Expired");
 }
 
 const cancelInvite = id => core(["invite", "--cancel", id]);
@@ -67,7 +70,7 @@ export class HerdAdd {
     this.ssh = options?.herdSsh;
     this.startName = InputState.new();
     this.joinName = InputState.new();
-    this.code = InputState.new({ placeholder: "herdr-invite/2:…" });
+    this.code = InputState.new({ placeholder: tr("herdr-invite/2:…") });
     this.code.on("submit", (_e, cx) => this.join(cx));
     this.code.on("change", (_e, cx) => cx.notify());
     this.scope = new Set();
@@ -293,7 +296,7 @@ export class HerdAdd {
   setup(t) {
     const start = card(t).border_color(t.accent + "55")
       .child(text(t, "First computer"))
-      .child(div().font_semibold().child("Start a new herd"))
+      .child(div().font_semibold().child(tr("Start a new herd")))
       .child(text(t, "Sign in with GitHub or Google in your browser. Free hosted relays included."))
       .child(h_flex().gap(8).items_end().child(field(t, "Device name", this.startName))
         .child(button(t, "herd-login", "Sign in with Herdr Cloud ↗", (_e, cx) => this.login(cx),
@@ -306,7 +309,7 @@ export class HerdAdd {
       .child(text(t, "Your herd is end-to-end encrypted — only a computer you already have can invite a new one.")
         .p(9).rounded(7).border_1().border_color(t.border))
       .child(start)
-      .child(card(t).child(text(t, "Second computer")).child(div().font_semibold().child("Join an existing herd"))
+      .child(card(t).child(text(t, "Second computer")).child(div().font_semibold().child(tr("Join an existing herd")))
         .child(text(t, "Open Herdr on a computer already in your herd (click Invite a device) or run hc invite there, and paste the code here."))
         .child(h_flex().gap(8).items_end().child(field(t, "Device name", this.joinName))
           .child(field(t, "Invite code", this.code))
@@ -331,7 +334,7 @@ export class HerdAdd {
       const group = this.joined.inbound === "nobody" ? "Other devices" : "Machines";
       const access = this.joined.outbound === "everyone" && !this.joined.expires_at ? "Full access" : "Limited access";
       return card(t).border_color(t.ansi2 + "55")
-        .child(div().font_semibold().child(this.joined.name + " joined your herd"))
+        .child(div().font_semibold().child(tr("{name} joined your herd", { name: this.joined.name })))
         .child(text(t, group + " · " + access))
         .child(h_flex().gap(8).justify_end()
           .child(button(t, "herd-again", "Invite another", (_e, cx) => {
@@ -347,12 +350,12 @@ export class HerdAdd {
       : button(t, "herd-retry", "Create invite", (_e, cx) => this.invite(cx), { primary: true });
     const command = "hc join " + ticket.token + (this.sshFallback ? " --name " + quote(this.sshFallback) : "");
     return v_flex().gap(12)
-      .when(this.sshFallback, el => el.child(text(t, this.sshError ? this.sshError + " — run this command on that machine instead." : fallbackMessage)))
+      .when(this.sshFallback, el => el.child(text(t, this.sshError ? tr("{error} — run this command on that machine instead.", { error: this.sshError }) : fallbackMessage)))
       .child(card(t).child(h_flex().gap(14).items_center().flex_wrap()
         .when(Boolean(ticket.qr), row => row.child(div().size(ticket.qr.side).flex_none().bg("#ffffff")
           .child(globalThis.window.paint_path(ticket.qr.path, "#000000").size_full())))
         .child(v_flex().flex_grow(1).flex_basis(230).min_w(0).gap(8)
-          .child(div().font_semibold().child("Invite a computer or phone"))
+          .child(div().font_semibold().child(tr("Invite a computer or phone")))
           .child(text(t, "Scan with Herdr on your phone, or paste the code in Herdr on another computer."))
           .child(h_flex().gap(6).items_center().p(7).rounded(7).border_1().border_color(t.border).bg(t.canvas)
             .child(div().flex_1().min_w(0).truncate().font_family("JetBrains Mono").text_size(12).child(command))
@@ -363,11 +366,11 @@ export class HerdAdd {
             .child(text(t, this.sshRunning ? "Connecting over SSH…" : "Waiting for device to join…"))
             .child(text(t, remaining(ticket.expires_at))))
           .child(h_flex().gap(8).justify_between().items_center()
-            .child(text(t, (ticket.admin ? "Full access" : "Limited access") + " · One-time code"))
+            .child(text(t, tr(ticket.admin ? "Full access" : "Limited access") + " · " + tr("One-time code")))
             .child(button(t, "herd-invite-cancel", "Cancel invite", (_e, cx) => this.owner.dismiss(cx)))))))
       .child(card(t)
         .child(h_flex().items_center().gap(8)
-          .child(button(t, "herd-limited", (this.limited ? "⌄" : "›") + "  Limited access", (_e, cx) => { this.limited = !this.limited; cx.notify(); }))
+          .child(button(t, "herd-limited", (this.limited ? "⌄" : "›") + "  " + tr("Limited access"), (_e, cx) => { this.limited = !this.limited; cx.notify(); }))
           .child(text(t, "Restrict which machines it can reach or set an expiry.")))
         .when(this.limited, el => el.child(text(t, "Can reach these machines"))
           .child(h_flex().gap(5).flex_wrap().children(this.machines().map(m => button(t, "herd-scope-" + m.key,
