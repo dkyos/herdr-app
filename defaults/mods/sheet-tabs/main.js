@@ -336,7 +336,9 @@ export default class Tabs extends View {
     const fade = side => div().absolute().top(0).h_full().w(36).when(side === "left", el => el.left(0)).when(side === "right", el => el.right(0))
       .child(globalThis.window.paint_path(rect, Background.linear_gradient(side === "left" ? 270 : 90, `${t.chrome}00`, t.chrome)).absolute().top(0).left(0).size_full());
     const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
-    this.syncPanel(space, panel, body, enabled, cx);
+    // A layout whose side panel has a browser (the fork's personal one) can keep it per space too.
+    const hasBrowser = Boolean(body?.children?.some(c => c.id === "browser"));
+    this.syncPanel(space, panel, body, hasBrowser ? [...enabled, "browser"] : enabled, cx);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
@@ -354,14 +356,20 @@ export default class Tabs extends View {
         .on_click(() => openOverlay({ mod: "language", kind: "popup", width: 200, height: 40 + all.length * 33 }))
         .child(now?.flag || "🌐");
     };
-    // Chrome beside Herdr (the side-browser mod): lit while Herdr has made room for it.
+    // The side panel's browser where the layout has one, else Chrome beside Herdr (the
+    // side-browser mod). Lit while it shows.
     const browserButton = () => {
-      const on = Boolean(w?.tiled);
+      const on = hasBrowser ? shownPanel(panel, body) === "browser" : Boolean(w?.tiled);
+      const label = hasBrowser ? tr("Browser") : on ? tr("Chrome is open beside Herdr.") : tr("Open in Chrome beside Herdr");
       return h_flex().id("side-browser").h(28).w(30).flex_none().items_center().justify_center().rounded(7)
-        .accessibility_label(tr("Open in Chrome beside Herdr")).tooltip(on ? tr("Chrome is open beside Herdr.") : tr("Open in Chrome beside Herdr"))
+        .accessibility_label(label).tooltip(label)
         .when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.muted)
         .hover(s => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
-        .on_click(() => run("mod.open", { name: "side-browser" }))
+        .on_click((_e, cx) => {
+          if (!hasBrowser) return run("mod.open", { name: "side-browser" });
+          // browser.panel also widens a panel left narrow by the file list.
+          run("browser.panel");
+        })
         .child(svg("mods/sheet-tabs/globe.svg").size(15));
     };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);

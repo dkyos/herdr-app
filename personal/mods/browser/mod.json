@@ -2,6 +2,24 @@
   "place": "none",
   "title": "Browser",
   "palette": [
-    { "title": "Open a browser pane", "command": "browser.new", "args": { "direction": "right" }, "words": "browser web page url split side" }
+    {
+      "title": "Show the browser panel",
+      "command": "browser.panel",
+      "words": "browser web page url side panel"
+    },
+    {
+      "title": "Open a browser pane",
+      "command": "browser.new",
+      "args": {
+        "direction": "right"
+      },
+      "words": "browser web page url split"
+    }
+  ],
+  "link_handlers": [
+    {
+      "kind": "url",
+      "pattern": "^https?://"
+    }
   ]
 }

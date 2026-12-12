@@ -540,6 +540,8 @@ pub struct AppWindow {
     /// The pane window.tile showed alone (its split is too narrow on half a screen), to
     /// show its neighbours again on window.untile.
     tile_zoom: Option<String>,
+    /// The focused pane at the last render, to see the focus move off a web page.
+    web_focus: Option<String>,
     failed_link_enrollments: HashSet<String>,
     link_errors: BTreeMap<String, String>,
     link_tasks: HashMap<String, Task<()>>,
@@ -684,6 +686,7 @@ impl AppWindow {
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
             tile_zoom: None,
+            web_focus: None,
             failed_link_enrollments: HashSet::new(),
             link_errors: BTreeMap::new(),
             link_tasks: HashMap::new(),
@@ -3488,8 +3491,11 @@ impl AppWindow {
             return Some(p);
         }
         if let Some(key) = Self::arg(a, "key") {
-            return self.model.tabs().flat_map(|t| t.root.walk()).find(|n| matches!(n.content(),
-                Some(Content::Mod { props, .. }) if props.get("key").and_then(Value::as_str) == Some(key))).map(|n| n.id.clone());
+            // A pane in a tab, or a block of the layout (the side panel's browser).
+            let keyed = |n: &&Node| matches!(n.content(), Some(Content::Mod { props, .. }) if props.get("key").and_then(Value::as_str) == Some(key));
+            return self.model.tabs().flat_map(|t| t.root.walk()).find(keyed)
+                .or_else(|| self.shown_chrome().walk().into_iter().find(keyed))
+                .map(|n| n.id.clone());
         }
         self.model.focused_pane()
     }
@@ -4380,10 +4386,45 @@ impl AppWindow {
                 let url = Self::arg(a, "url").unwrap_or_default().to_owned();
                 let Some(pane) = self.browser_pane(a) else { return self.fail("browser.open: no such pane") };
                 let top = a.get("top").and_then(Value::as_f64).unwrap_or(0.).max(0.);
+                // keep: a mod starting up shows its page only if none is there yet (a link
+                // may have opened one first).
+                if a.get("keep").and_then(Value::as_bool) == Some(true) && crate::webview::has(&pane) {
+                    return;
+                }
                 if let Err(e) = crate::webview::open(window, &pane, &url, top) {
                     return self.fail(format!("browser.open: {e}"));
                 }
                 cx.notify();
+            }
+            "browser.panel" => {
+                // The side panel's browser (a `browser` block in the stack `panel-body`):
+                // shown with a URL, else toggled.
+                let Some(panel) = self.shown_chrome().find("panel") else { return self.fail("browser.panel: this layout has no side panel") };
+                let showing = !panel.hidden
+                    && self.shown_chrome().find("panel-body").is_some_and(|b| matches!(&b.kind, Kind::Stack { active, .. } if active.as_deref() == Some("browser")));
+                let url = Self::arg(a, "url").map(str::to_owned);
+                if showing && url.is_none() {
+                    return self.dispatch("layout.hide", &json!({ "id": "panel" }), person, window, cx);
+                }
+                let narrow = matches!(panel.size, Some(crate::layout::Size::Px { px }) if px < 560.);
+                if !self.chrome_mut().select("panel-body", "browser") {
+                    return self.fail("browser.panel: the side panel has no browser; reinstall the personal layout");
+                }
+                // A page wants more room than the file list: a narrow panel opens at 45%.
+                if narrow {
+                    let px = (window.viewport_size().width.as_f32() * 0.45).round();
+                    self.dispatch("layout.resize", &json!({ "id": "panel", "px": px }), person, window, cx);
+                }
+                self.dispatch("layout.show", &json!({ "id": "panel" }), person, window, cx);
+                if let Some(url) = url {
+                    let mut pages = mods::shared("browser.pages").filter(Value::is_object).unwrap_or_else(|| json!({}));
+                    pages["panel"] = json!(url);
+                    mods::set_shared("browser.pages".into(), pages);
+                    if let Err(e) = crate::webview::open(window, "browser", &url, 40.) {
+                        return self.fail(format!("browser.panel: {e}"));
+                    }
+                }
+                return;
             }
             "browser.go" => {
                 let Some(pane) = self.browser_pane(a) else { return self.fail("browser.go: no such pane") };
@@ -4395,10 +4436,21 @@ impl AppWindow {
                 // A browser pane's mod asks this every half second: its state goes to
                 // shared "browser.state.<key>" when it changed.
                 let Some(key) = Self::arg(a, "key").map(str::to_owned) else { return self.fail("browser.sync needs key") };
-                if let Some(pane) = self.browser_pane(a)
-                    && let Some(state) = crate::webview::changed(&pane)
-                {
+                let Some(pane) = self.browser_pane(a) else { return };
+                if let Some(state) = crate::webview::changed(&pane) {
                     mods::set_shared(format!("browser.state.{key}"), state);
+                }
+                // A click into the page gave it the keyboard: its pane is the focused one.
+                if crate::webview::keyboard_pane().as_deref() == Some(pane.as_str())
+                    && self.model.tab_of(&pane).is_some()
+                    && self.model.focused_pane().as_deref() != Some(pane.as_str())
+                {
+                    self.model.focus_pane(&pane);
+                    self.focused_pane = None;
+                    self.synced_model_pane = self.model.focused_pane();
+                    self.web_focus = self.model.focused_pane();
+                    self.publish(cx);
+                    cx.notify();
                 }
                 return;
             }
@@ -6632,7 +6684,15 @@ impl Render for AppWindow {
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
-        crate::webview::retain(|pane| self.model.tab_of(pane).is_some());
+        crate::webview::retain(|pane| self.model.tab_of(pane).is_some() || self.shown_chrome().find(pane).is_some());
+        // The focus moved by key (pane.go, a new tab): a page holding the keyboard lets go.
+        let focus_now = self.model.focused_pane();
+        if focus_now != self.web_focus {
+            if crate::webview::keyboard_pane().is_some_and(|k| Some(&k) != focus_now.as_ref()) {
+                crate::webview::release();
+            }
+            self.web_focus = focus_now;
+        }
         crate::webview::begin_frame();
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         crate::webview::end_frame(!self.overlays.is_empty());
@@ -6645,6 +6705,9 @@ impl Render for AppWindow {
         let pane_drag = self.pane_drag_layer(cx);
         div()
             .id("herdr")
+            // A click anywhere the app draws (a page draws its own) takes the keyboard back
+            // from a web page.
+            .capture_any_mouse_down(|_, _, _| crate::webview::release())
             .track_focus(&self.focus)
             // `layout:<name>` key sections apply while that layout shows.
             .key_context(key_context("Herdr", "layout", &self.layout_name))

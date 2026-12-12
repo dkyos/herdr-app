@@ -376,6 +376,17 @@
                               "bare": true
                             }
                           }
+                        },
+                        {
+                          "id": "browser",
+                          "type": "block",
+                          "content": {
+                            "mod": "browser",
+                            "props": {
+                              "key": "panel",
+                              "bare": true
+                            }
+                          }
                         }
                       ],
                       "active": "files"
@@ -385,7 +396,7 @@
                     "px": 368
                   },
                   "min": 280,
-                  "max": 900,
+                  "max": 1600,
                   "hidden": true,
                   "padding": [
                     1,
@@ -441,5 +452,8 @@
     12,
     16
   ],
-  "preview": "mods/sheet-tabs/preview.svg"
+  "preview": "mods/sheet-tabs/preview.svg",
+  "link_handlers": [
+    "browser"
+  ]
 }

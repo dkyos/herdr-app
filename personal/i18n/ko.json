@@ -403,12 +403,13 @@
     "Chrome didn't open.": "Chrome이 열리지 않았습니다.",
     "Open page": "열기",
     "Browser": "브라우저",
-    "Open a browser pane": "브라우저 패널 열기",
+    "Open a browser pane": "브라우저를 분할 창으로 열기",
     "Search or enter an address": "검색어 또는 주소 입력",
     "Forward": "앞으로",
     "Reload": "새로고침",
     "Stop": "중지",
     "Open in your browser": "기본 브라우저에서 열기",
-    "This browser pane has no key: open one with the palette's \"Open a browser pane\".": "이 브라우저 패널에는 key가 없습니다. 팔레트의 \"브라우저 패널 열기\"로 여세요."
+    "This browser pane has no key: open one with the palette's \"Open a browser pane\".": "이 브라우저 패널에는 key가 없습니다. 팔레트의 \"브라우저 패널 열기\"로 여세요.",
+    "Show the browser panel": "브라우저 패널 보이기/숨기기"
   }
 }

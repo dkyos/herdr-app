@@ -4,8 +4,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { closeOverlay, exec, props, setShared, theme, tr } from "herdr";
-import { closeBeside, current, focusBeside, linksOn, openBeside, recent, toUrl } from "./side.js";
+import { closeOverlay, exec, props, theme, tr } from "herdr";
+import { closeBeside, current, focusBeside, openBeside, recent, toUrl } from "./side.js";
 
 const close = () => closeOverlay(props()?.overlay);
 
@@ -54,7 +54,6 @@ export default class SideBrowser extends View {
       .hover(s => s.bg(t.hover)).on_click((_e, cx) => this.open(u, cx))
       .child(svg("mods/workspace-chrome/clock.svg").size(12).flex_none().text_color(t.dim))
       .child(div().flex_1().min_w(0).truncate().text_size(12.3).text_color(t.muted).child(shorten(u)));
-    const links = linksOn();
     return v_flex().id("side-browser").track_focus(this.handle).size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground)
       .on_key_down((e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
       .child(h_flex().items_center().gap(8)
@@ -72,13 +71,7 @@ export default class SideBrowser extends View {
         .when(recent().length > 0, el => el.child(div().pb(4).text_size(11).text_color(t.dim).child(tr("Recent"))))
         .children(recent().map(recentRow)))
       .child(h_flex().gap(8).items_center()
-        .child(h_flex().id("side-links").flex_1().gap(6).items_center().cursor_pointer().text_size(11.5).text_color(t.dim)
-          .tooltip(tr("When off, links open in your default browser as before."))
-          .on_click((_e, cx) => { setShared("side-browser.links", !links); cx.notify(); })
-          .child(div().size(14).flex_none().rounded(4).border_1().border_color(links ? t.solid : t.input).bg(links ? t.solid : t.background)
-            .flex().items_center().justify_center()
-            .when(links, el => el.child(svg("mods/workspace-chrome/check.svg").size(10).text_color(t.solid_foreground))))
-          .child(tr("Terminal links open here too")))
+        .child(div().flex_1())
         .child(button("side-cancel", tr("Cancel"), false, close))
         .child(button("side-open", this.busy ? tr("Opening…") : tr("Open page"), true, (_e, cx) => this.open(this.url.value(), cx))));
   }

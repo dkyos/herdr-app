@@ -37,23 +37,24 @@ The limits are shares of each window (0-100%), not token counts. A window whose 
 
 ## Chrome beside Herdr
 
-The globe button left of the language flag (or the palette's "Open a page in Chrome
-beside Herdr") asks for an address, puts Herdr on the left half of its screen and opens a
-new Chrome window on the right. Web links clicked in a terminal do the same, unless
-"Terminal links open here too" is off in that dialog. Close that Chrome window and Herdr
-takes the whole screen back (a watcher checks every 1.5 s). A split tab shows only the
-pane you were in while Chrome is beside it, and its split comes back with the screen. While Chrome is beside Herdr
-the button is lit; it then offers to bring Chrome forward or close it.
+The palette's "Open a page in Chrome beside Herdr" (and the globe button, in a layout whose
+side panel has no browser) asks for an address, puts Herdr on the left half of its screen
+and opens a new Chrome window on the right. Close that Chrome window and Herdr takes the
+whole screen back (a watcher checks every 1.5 s). A split tab shows only the pane you were
+in while Chrome is beside it, and its split comes back with the screen.
 
 macOS asks once whether Herdr may control Google Chrome. If it was refused, allow it in
 System Settings → Privacy & Security → Automation. The window placing is the fork's
 `window.tile` / `window.untile` commands; the mod is `personal/mods/side-browser`.
 
-## Browser panes (prototype)
+## Browser panel (prototype)
 
-cmd-alt-b (or the palette's "Open a browser pane") splits the focused pane with a browser:
-an address bar with back, forward, reload and "open in your browser", over a web page the
-fork draws natively (WebKit) in the pane. The page follows the pane as it moves or resizes,
-hides with its tab or behind a zoomed neighbour and while a menu or dialog is open, and
-comes back after a restart. Herdr's keys still work while the page has the keyboard.
-Logins are WebKit's own, not Chrome's.
+The globe button left of the language flag, cmd-alt-b or the palette's "Show the browser
+panel" shows a browser in the side panel at the right, where Files and Changes are, and
+hides it again; the terminals' split stays as it is. A narrow panel opens at 45% of the
+window, and its edge drags wider (up to 1600 px). Web links clicked in a terminal open there
+too (shared `browser.links` = false gives them back to the default browser). The bar has
+back, forward, reload, the address and "open in your browser"; the page is WebKit's, drawn
+by the fork natively in the panel, and it comes back after a restart. Logins are WebKit's
+own, not Chrome's. The palette's "Open a browser pane" still splits a pane with a browser,
+and the Chrome-beside-Herdr dialog stays in the palette.

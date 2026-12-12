@@ -681,6 +681,14 @@ Put the window on the left or right half of its screen (side: left, the default,
 | `side` | no |
 | `zoom` | no |
 
+## `browser.panel`
+
+Prototype (macOS): show the side panel's browser with a URL; without one, show it or hide it again.
+
+| Argument | Required |
+|---|---|
+| `url` | no |
+
 ## `browser.new`
 
 Prototype (macOS): split a pane (default: the focused one; direction right or down) with a browser pane: an address bar and a web page (url: the first page).
@@ -719,6 +727,7 @@ Prototype (macOS): show a web page over a pane (default: the focused one), or lo
 | `pane` | no |
 | `key` | no |
 | `top` | no |
+| `keep` | no |
 
 ## `browser.status`
 

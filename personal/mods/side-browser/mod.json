@@ -1,12 +1,6 @@
 {
   "place": "none",
   "title": "Side browser",
-  "link_handlers": [
-    {
-      "kind": "url",
-      "pattern": "^https?://"
-    }
-  ],
   "palette": [
     {
       "title": "Open a page in Chrome beside Herdr",

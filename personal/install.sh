@@ -45,7 +45,8 @@ mkdir -p "$app/i18n"
 for f in "$here/i18n/"*.json; do put "$f" "$app/i18n"; done
 if [ -n "$kept" ]; then echo "Kept the copies edited in place in $backup"; fi
 
-# Keys Herdr leaves free: cmd-alt-p opens Better Search, cmd-alt-b a browser pane. A key
+# Keys Herdr leaves free: cmd-alt-p opens Better Search, cmd-alt-b shows or hides the
+# browser panel. A key
 # already set there stays.
 /usr/bin/python3 -I - "$app/keys.json" <<'PY'
 import json, os, shutil, sys, tempfile
@@ -55,7 +56,10 @@ if os.path.exists(path):
     with open(path, encoding="utf-8") as f:
         keys = json.load(f)
 glob = keys.setdefault("global", {})
-wanted = [("cmd-alt-p", "mod.open:better-search", "Better Search"), ("cmd-alt-b", "browser.new", "a new browser pane")]
+wanted = [("cmd-alt-p", "mod.open:better-search", "Better Search"), ("cmd-alt-b", "browser.panel", "the browser panel")]
+# cmd-alt-b first split in a browser pane; it shows the side panel's browser now.
+if isinstance(glob, dict) and glob.get("cmd-alt-b") == "browser.new":
+    del glob["cmd-alt-b"]
 added = [w for w in wanted if isinstance(glob, dict) and w[0] not in glob]
 if not added:
     sys.exit(0)

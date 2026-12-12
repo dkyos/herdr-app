@@ -36,7 +36,7 @@ export default class BrowserPane extends View {
     const url = pages()[this.key] || props()?.url || HOME;
     this.address.set_value(url);
     // After this pane is in the layout.
-    cx.timer.after(50, () => run("browser.open", { key: this.key, url, top: BAR }));
+    cx.timer.after(50, () => run("browser.open", { key: this.key, url, top: BAR, keep: true }));
     cx.timer.every(500, () => { if (window()?.visible) run("browser.sync", { key: this.key }); });
     if (!props()?.url && !pages()[this.key]) this.address.focus();
   }

@@ -106,8 +106,59 @@ mod platform {
         Ok(())
     }
 
+    /// Whether the window's keyboard is in this page.
+    fn has_keyboard(view: *mut AnyObject) -> bool {
+        unsafe {
+            let window: *mut AnyObject = msg_send![view, window];
+            if window.is_null() {
+                return false;
+            }
+            let first: *mut AnyObject = msg_send![window, firstResponder];
+            if first.is_null() {
+                return false;
+            }
+            // The first responder can be the window itself, which isn't a view.
+            let Ok(nsview) = class("NSView") else { return false };
+            let is_view: Bool = msg_send![first, isKindOfClass: nsview];
+            if !is_view.as_bool() {
+                return false;
+            }
+            let inside: Bool = msg_send![first, isDescendantOf: view];
+            inside.as_bool()
+        }
+    }
+
+    /// Gives the keyboard back to the app's own view (GPUI's), which is where it must be
+    /// for terminals and the app's keys to get typing.
+    fn give_back(view: *mut AnyObject) {
+        unsafe {
+            let window: *mut AnyObject = msg_send![view, window];
+            let parent: *mut AnyObject = msg_send![view, superview];
+            if !window.is_null() && !parent.is_null() {
+                let _: Bool = msg_send![window, makeFirstResponder: parent];
+            }
+        }
+    }
+
+    /// The pane whose page has the keyboard, if one does.
+    pub fn keyboard_pane() -> Option<String> {
+        STATE.with(|s| s.borrow().pages.iter().find(|(_, p)| has_keyboard(p.view)).map(|(k, _)| k.clone()))
+    }
+
+    /// Takes the keyboard back from a page that has it.
+    pub fn release() {
+        let view = STATE.with(|s| s.borrow().pages.values().find(|p| has_keyboard(p.view)).map(|p| p.view));
+        if let Some(view) = view {
+            give_back(view);
+        }
+    }
+
     pub fn close(pane: &str) -> bool {
         let Some(page) = STATE.with(|s| s.borrow_mut().pages.remove(pane)) else { return false };
+        // Closing the view that has the keyboard would leave it nowhere.
+        if has_keyboard(page.view) {
+            give_back(page.view);
+        }
         unsafe {
             let _: () = msg_send![page.view, removeFromSuperview];
             let _: () = msg_send![page.view, release];
@@ -194,11 +245,7 @@ mod platform {
                 let title: *mut AnyObject = msg_send![p.view, title];
                 let url: *mut AnyObject = msg_send![p.view, URL];
                 let url_text: *mut AnyObject = if url.is_null() { std::ptr::null_mut() } else { msg_send![url, absoluteString] };
-                let window: *mut AnyObject = msg_send![p.view, window];
-                let first: *mut AnyObject = if window.is_null() { std::ptr::null_mut() } else { msg_send![window, firstResponder] };
-                // The first responder can be the window itself, which isn't a view.
-                let is_view: Bool = if first.is_null() { Bool::NO } else { msg_send![first, isKindOfClass: class("NSView").unwrap()] };
-                let has_keys: Bool = if is_view.as_bool() { msg_send![first, isDescendantOf: p.view] } else { Bool::NO };
+                let has_keys = Bool::new(has_keyboard(p.view));
                 serde_json::json!({
                     "pane": pane, "asked": p.url, "url": text(url_text), "title": text(title),
                     "loading": loading.as_bool(), "progress": progress, "hidden": hidden.as_bool(),
@@ -233,6 +280,10 @@ mod platform {
             s.covered = covered;
             for (pane, page) in &s.pages {
                 if covered || !s.drawn.contains(pane) {
+                    let shown: Bool = unsafe { msg_send![page.view, isHidden] };
+                    if !shown.as_bool() && has_keyboard(page.view) {
+                        give_back(page.view);
+                    }
                     unsafe { let _: () = msg_send![page.view, setHidden: Bool::YES]; }
                 }
             }
@@ -276,6 +327,10 @@ mod platform {
         None
     }
     pub fn retain(_: impl Fn(&str) -> bool) {}
+    pub fn keyboard_pane() -> Option<String> {
+        None
+    }
+    pub fn release() {}
     pub fn open(_: &Window, _: &str, _: &str, _: f64) -> Result<(), String> {
         Err("web pages over panes are macOS only for now".into())
     }
