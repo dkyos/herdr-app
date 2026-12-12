@@ -33,7 +33,9 @@ put() { # put <file> <dir>
 mkdir -p "$app/mods"
 for m in sheet-side-tabs claude-sessions better-search; do
   mkdir -p "$app/mods/$m"
-  for f in "$here/mods/$m/"*.js "$here/mods/$m/mod.json" "$here/mods/$m/mod.schema.json" "$here/mods/$m/"*.py; do
+  # mod.json first: a mod that shows up before its manifest is opened as a layout block,
+  # not as the popup its manifest describes.
+  for f in "$here/mods/$m/mod.json" "$here/mods/$m/mod.schema.json" "$here/mods/$m/"*.js "$here/mods/$m/"*.py; do
     if [ -f "$f" ]; then put "$f" "$app/mods/$m"; fi
   done
 done
