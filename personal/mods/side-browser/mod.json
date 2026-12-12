@@ -1,0 +1,25 @@
+{
+  "place": "none",
+  "title": "Side browser",
+  "link_handlers": [
+    {
+      "kind": "url",
+      "pattern": "^https?://"
+    }
+  ],
+  "palette": [
+    {
+      "title": "Open a page in Chrome beside Herdr",
+      "command": "mod.open",
+      "args": {
+        "name": "side-browser"
+      },
+      "words": "browser chrome web url link side split"
+    }
+  ],
+  "overlay": {
+    "kind": "dialog",
+    "width": 460,
+    "height": 330
+  }
+}

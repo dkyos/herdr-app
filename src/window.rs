@@ -4339,6 +4339,20 @@ impl AppWindow {
                 cx.quit();
             }
             "window.close" | "window.minimize" | "window.maximize" => return self.window_command(name, window, cx),
+            "window.tile" => {
+                let side = Self::arg(a, "side").unwrap_or("left");
+                if side != "left" && side != "right" {
+                    return self.fail(format!("window.tile: side is left or right, not {side:?}"));
+                }
+                if !titlebar::tile::tile(window, side) {
+                    return self.fail("window.tile: this platform can't place the window");
+                }
+                cx.notify();
+            }
+            "window.untile" => {
+                titlebar::tile::untile(window);
+                cx.notify();
+            }
             // Hiding apps is macOS's (bound natively there).
             "app.hide" | "app.hide_others" | "app.show_all" => return,
             other => {

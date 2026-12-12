@@ -253,10 +253,10 @@ export default class Tabs extends View {
     // Keep room for the active tab before giving any of it to the panels.
     const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
     const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
-    // The language button (its flag) comes last: only where the active tab and the panel icons still fit.
+    // The browser and language buttons come last: only where the active tab and the panel icons still fit.
     const spare = rowWidth - left - right - restore - captionWidth - 28;
-    const showLanguage = !compact && spare - 34 >= 110 + iconWidths;
-    const tabRoom = spare - (showLanguage ? 34 : 0);
+    const showLanguage = !compact && spare - 68 >= 110 + iconWidths;
+    const tabRoom = spare - (showLanguage ? 68 : 0);
     const panelLabels = tabRoom >= 110 + panelWidths;
     const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
@@ -354,6 +354,16 @@ export default class Tabs extends View {
         .on_click(() => openOverlay({ mod: "language", kind: "popup", width: 200, height: 40 + all.length * 33 }))
         .child(now?.flag || "🌐");
     };
+    // Chrome beside Herdr (the side-browser mod): lit while Herdr has made room for it.
+    const browserButton = () => {
+      const on = Boolean(w?.tiled);
+      return h_flex().id("side-browser").h(28).w(30).flex_none().items_center().justify_center().rounded(7)
+        .accessibility_label(tr("Open in Chrome beside Herdr")).tooltip(on ? tr("Chrome is open beside Herdr.") : tr("Open in Chrome beside Herdr"))
+        .when(on, el => el.bg(t.selected)).text_color(on ? t.accent : t.muted)
+        .hover(s => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
+        .on_click(() => run("mod.open", { name: "side-browser" }))
+        .child(svg("mods/sheet-tabs/globe.svg").size(15));
+    };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);
     const captionSize = compact ? 20 : windows ? 28 : 22;
     return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)
@@ -382,7 +392,7 @@ export default class Tabs extends View {
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), tr("New tab"), () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
-        .when(showLanguage, el => el.child(languageButton()))
+        .when(showLanguage, el => el.child(browserButton()).child(languageButton()))
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", tr("Files"), "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", tr("Changes"), "mods/changes/changes.svg")))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()

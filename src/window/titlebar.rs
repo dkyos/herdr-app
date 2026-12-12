@@ -95,6 +95,7 @@ impl AppWindow {
             "fullscreen": window.is_fullscreen(),
             "active": self.window_active,
             "visible": window.is_visible(),
+            "tiled": tile::tiled(),
         })
     }
 
@@ -287,4 +288,77 @@ mod win {
             .child(button("win-close", include_bytes!("../../defaults/mods/tabs/win-close.svg"), WindowControlArea::Close, red, gpui::white()))
             .into_any_element()
     }
+}
+
+/// `window.tile` and `window.untile`: half the screen for the window, so another app (a
+/// browser beside it, say) takes the other half, and back to where it was.
+#[cfg(target_os = "macos")]
+pub(super) mod tile {
+    use gpui::Window;
+    use objc2::msg_send;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2_foundation::NSRect;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The frame before the first tile, until untiled.
+        static SAVED: Cell<Option<NSRect>> = const { Cell::new(None) };
+    }
+
+    fn ns_window(window: &Window) -> Option<*mut AnyObject> {
+        let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+            return None;
+        };
+        let view = h.ns_view.as_ptr() as *mut AnyObject;
+        let w: *mut AnyObject = unsafe { msg_send![view, window] };
+        (!w.is_null()).then_some(w)
+    }
+
+    pub fn tiled() -> bool {
+        SAVED.with(|s| s.get().is_some())
+    }
+
+    pub fn tile(window: &Window, side: &str) -> bool {
+        if window.is_fullscreen() {
+            return false;
+        }
+        let Some(w) = ns_window(window) else { return false };
+        unsafe {
+            let screen: *mut AnyObject = msg_send![w, screen];
+            if screen.is_null() {
+                return false;
+            }
+            let visible: NSRect = msg_send![screen, visibleFrame];
+            let frame: NSRect = msg_send![w, frame];
+            SAVED.with(|s| if s.get().is_none() { s.set(Some(frame)) });
+            let half = (visible.size.width / 2.0).floor();
+            let mut to = visible;
+            to.size.width = half;
+            if side == "right" {
+                to.origin.x += visible.size.width - half;
+            }
+            let _: () = msg_send![w, setFrame: to, display: Bool::YES, animate: Bool::YES];
+        }
+        true
+    }
+
+    pub fn untile(window: &Window) {
+        let Some(saved) = SAVED.with(|s| s.take()) else { return };
+        let Some(w) = ns_window(window) else { return };
+        unsafe {
+            let _: () = msg_send![w, setFrame: saved, display: Bool::YES, animate: Bool::YES];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) mod tile {
+    pub fn tiled() -> bool {
+        false
+    }
+    pub fn tile(_window: &gpui::Window, _side: &str) -> bool {
+        false
+    }
+    pub fn untile(_window: &gpui::Window) {}
 }

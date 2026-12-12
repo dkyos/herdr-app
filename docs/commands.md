@@ -672,4 +672,18 @@ Maximize the window, or back.
 
 No arguments.
 
+## `window.tile`
+
+Put the window on the left or right half of its screen (side: left, the default, or right), remembering where it was (macOS).
+
+| Argument | Required |
+|---|---|
+| `side` | no |
+
+## `window.untile`
+
+Put a tiled window back where it was before window.tile (macOS).
+
+No arguments.
+
 [Back to Herdr](../README.md)

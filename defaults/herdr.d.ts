@@ -343,6 +343,8 @@ export function window(): {
   fullscreen: boolean;
   active: boolean;
   visible: boolean;
+  /** macOS: window.tile put it on half the screen; window.untile puts it back. */
+  tiled: boolean;
 } | null;
 
 /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last

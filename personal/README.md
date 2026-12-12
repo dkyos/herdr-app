@@ -34,3 +34,16 @@ The app's words come from `defaults/i18n/<code>.json` (Korean ships with the for
 Claude Code gives its plan limits (`rate_limits`) only to its status line, after a reply, and only with a subscription login (not an API key). `install.sh` makes `~/.claude/herdr-usage-statusline.sh` (from `claude/usage-statusline.sh`) the status line: it keeps the latest reading in `~/.cache/claude-usage/usage.json`, which the sidebar reads every 20 seconds, then runs the status line you had before (its command is kept in `~/.claude/herdr-usage-next-command`; the old settings in `~/.claude/settings.json.before-herdr-usage`). The reading itself is saved by `~/.claude/herdr-usage-save.sh` (from `claude/usage-save.sh`), which a status line of your own can call with its input: an idle session's redrawn status line still carries the numbers from its last reply, so a window's reading is only replaced by one for a later window or the same window used as much or more. It uses `jq` when there is one, else the system `python3`. A status line script that already writes `~/.cache/claude-usage/usage.json` is left alone. After each reading, `~/.claude/herdr-usage-history.sh` (from `claude/usage-history.sh`) appends it to `~/.cache/claude-usage/history.jsonl` when it changed, for the trend and forecast in Insights; a status line of your own can call it too.
 
 The limits are shares of each window (0-100%), not token counts. A window whose reset time has passed shows as reset until the next reply.
+
+## Chrome beside Herdr
+
+The globe button left of the language flag (or the palette's "Open a page in Chrome
+beside Herdr") asks for an address, puts Herdr on the left half of its screen and opens a
+new Chrome window on the right. Web links clicked in a terminal do the same, unless
+"Terminal links open here too" is off in that dialog. Close that Chrome window and Herdr
+takes the whole screen back (a watcher checks every 1.5 s). While Chrome is beside Herdr
+the button is lit; it then offers to bring Chrome forward or close it.
+
+macOS asks once whether Herdr may control Google Chrome. If it was refused, allow it in
+System Settings → Privacy & Security → Automation. The window placing is the fork's
+`window.tile` / `window.untile` commands; the mod is `personal/mods/side-browser`.

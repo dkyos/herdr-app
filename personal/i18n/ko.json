@@ -157,7 +157,6 @@
     "Older versions in the cache: {versions} ({size})": "캐시에 남은 이전 버전: {versions} ({size})",
     "On disk, sub-agents and tool output included": "디스크 사용량 (서브에이전트와 도구 출력 포함)",
     "Only matches": "검색 결과만",
-    "Open": "열림",
     "Open in Claude Code in this window": "이 윈도우에서 열린 Claude Code로 이동",
     "Open in Claude Code · {status} · pid {pid}": "Claude Code에서 열림 · {status} · pid {pid}",
     "Open in Claude Code: can't be deleted": "Claude Code에서 열려 있어 삭제할 수 없습니다",
@@ -391,6 +390,17 @@
     "today {n}": "오늘 {n}",
     "{n} active days · {avg} a day on those": "사용한 날 {n}일 · 하루 평균 {avg}",
     "When the plan limits were last read (the status line of a Claude Code reply)": "플랜 한도를 마지막으로 읽은 때 (Claude Code 응답의 상태 표시줄)",
-    "{label}: {n}% used": "{label}: {n}% 사용"
+    "{label}: {n}% used": "{label}: {n}% 사용",
+    "Side browser": "사이드 브라우저",
+    "Open a page in Chrome beside Herdr": "Herdr 옆에 Chrome으로 페이지 열기",
+    "A web address, or words to search for": "웹 주소 또는 검색어",
+    "Bring forward": "앞으로 가져오기",
+    "Close it": "닫기",
+    "When off, links open in your default browser as before.": "끄면 링크가 예전처럼 기본 브라우저에서 열립니다.",
+    "Terminal links open here too": "터미널 링크도 여기서 열기",
+    "Opening…": "여는 중…",
+    "macOS didn't let Herdr control Chrome: allow it in System Settings → Privacy & Security → Automation.": "macOS가 Herdr의 Chrome 제어를 막았습니다. 시스템 설정 → 개인정보 보호 및 보안 → 자동화에서 허용해 주세요.",
+    "Chrome didn't open.": "Chrome이 열리지 않았습니다.",
+    "Open page": "열기"
   }
 }
