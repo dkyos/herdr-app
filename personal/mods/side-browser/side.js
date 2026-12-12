@@ -41,7 +41,9 @@ export async function openBeside(url) {
   setShared("side-browser", { window: Number(id) });
   const herdr = `${home()}/.local/bin/herdr-app`;
   // Detached, so it outlives this call; it ends itself once the window closes or another opens.
-  await exec("/bin/sh", ["-c", 'mkdir -p "$(dirname "$2")" && printf %s "$1" > "$2" && nohup /bin/sh "$0" "$1" "$2" "$3" >/dev/null 2>&1 &',
+  // Only the watcher goes to the background, its output away from this call's pipes, or the
+  // call would wait for it (and kill it at the timeout).
+  await exec("/bin/sh", ["-c", 'mkdir -p "$(dirname "$2")" && printf %s "$1" > "$2" || exit 1\nnohup /bin/sh "$0" "$1" "$2" "$3" </dev/null >/dev/null 2>&1 &',
     `${dir()}/watch.sh`, id, state(), herdr], { timeout: 5000 });
   return null;
 }
