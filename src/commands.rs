@@ -118,6 +118,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("window.maximize", &[], "Maximize the window, or back."),
     cmd("window.tile", &[opt("side"), opt("zoom")], "Put the window on the left or right half of its screen (side: left, the default, or right), remembering where it was (macOS). A split tab shows its focused pane alone until window.untile, unless zoom is false."),
     cmd("browser.open", &[req("url"), opt("pane")], "Prototype (macOS): show a web page over a pane (default: the focused one), or load the URL in the page already there. The page hides while a menu, popup or dialog is open."),
+    cmd("browser.status", &[], "Prototype (macOS): each web page over a pane as WebKit has it: URL, title, loading, where it is and whether it is hidden or has the keyboard."),
     cmd("browser.close", &[opt("pane")], "Prototype (macOS): take the web page off a pane (default: the focused one)."),
     cmd("window.untile", &[], "Put a tiled window back where it was before window.tile (macOS)."),
 ];

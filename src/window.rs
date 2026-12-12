@@ -4373,6 +4373,19 @@ impl AppWindow {
                 }
                 cx.notify();
             }
+            "browser.status" => {
+                let mut pages = crate::webview::status();
+                if let Some(list) = pages.as_array_mut() {
+                    let bounds = self.bounds.borrow();
+                    for p in list {
+                        if let Some(b) = p["pane"].as_str().and_then(|id| bounds.get(id)) {
+                            p["paneBounds"] = json!([b.origin.x.as_f32(), b.origin.y.as_f32(), b.size.width.as_f32(), b.size.height.as_f32()]);
+                        }
+                    }
+                }
+                let size = window.viewport_size();
+                return self.answer(Ok(json!({ "pages": pages, "window": [size.width.as_f32(), size.height.as_f32()], "overlays": self.overlays.len() })));
+            }
             "browser.close" => {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return };
                 crate::webview::close(&pane);

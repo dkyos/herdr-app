@@ -690,6 +690,12 @@ Prototype (macOS): show a web page over a pane (default: the focused one), or lo
 | `url` | yes |
 | `pane` | no |
 
+## `browser.status`
+
+Prototype (macOS): each web page over a pane as WebKit has it: URL, title, loading, where it is and whether it is hidden or has the keyboard.
+
+No arguments.
+
 ## `browser.close`
 
 Prototype (macOS): take the web page off a pane (default: the focused one).

@@ -111,6 +111,40 @@ mod platform {
         true
     }
 
+    fn text(o: *mut AnyObject) -> Option<String> {
+        if o.is_null() {
+            return None;
+        }
+        let s: &NSString = unsafe { &*(o as *const NSString) };
+        Some(s.to_string())
+    }
+
+    /// Each page as WebKit has it: what it shows and where, for checking without eyes.
+    pub fn status() -> serde_json::Value {
+        STATE.with(|s| {
+            let s = s.borrow();
+            serde_json::Value::Array(s.pages.iter().map(|(pane, p)| unsafe {
+                let frame: NSRect = msg_send![p.view, frame];
+                let hidden: Bool = msg_send![p.view, isHidden];
+                let loading: Bool = msg_send![p.view, isLoading];
+                let progress: f64 = msg_send![p.view, estimatedProgress];
+                let title: *mut AnyObject = msg_send![p.view, title];
+                let url: *mut AnyObject = msg_send![p.view, URL];
+                let url_text: *mut AnyObject = if url.is_null() { std::ptr::null_mut() } else { msg_send![url, absoluteString] };
+                let window: *mut AnyObject = msg_send![p.view, window];
+                let first: *mut AnyObject = if window.is_null() { std::ptr::null_mut() } else { msg_send![window, firstResponder] };
+                let has_keys: Bool = if first.is_null() { Bool::NO } else { msg_send![first, isDescendantOf: p.view] };
+                serde_json::json!({
+                    "pane": pane, "asked": p.url, "url": text(url_text), "title": text(title),
+                    "loading": loading.as_bool(), "progress": progress, "hidden": hidden.as_bool(),
+                    "drawn": s.drawn.contains(pane), "covered": s.covered,
+                    "frame": [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height],
+                    "keyboard": has_keys.as_bool(),
+                })
+            }).collect())
+        })
+    }
+
     /// Before the window's tree is built: nothing drawn yet.
     pub fn begin_frame() {
         STATE.with(|s| s.borrow_mut().drawn.clear());
@@ -172,6 +206,9 @@ mod platform {
     }
     pub fn close(_: &str) -> bool {
         false
+    }
+    pub fn status() -> serde_json::Value {
+        serde_json::Value::Array(Vec::new())
     }
     pub fn begin_frame() {}
     pub fn drawn(_: &str) {}
