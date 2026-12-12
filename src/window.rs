@@ -3481,6 +3481,19 @@ impl AppWindow {
         }
     }
 
+    /// The pane a browser.* command means: `pane`, else the mod pane whose props carry
+    /// `key` (a browser pane's mod can't know its pane), else the focused pane.
+    fn browser_pane(&self, a: &Value) -> Option<String> {
+        if let Some(p) = Self::owned(a, "pane") {
+            return Some(p);
+        }
+        if let Some(key) = Self::arg(a, "key") {
+            return self.model.tabs().flat_map(|t| t.root.walk()).find(|n| matches!(n.content(),
+                Some(Content::Mod { props, .. }) if props.get("key").and_then(Value::as_str) == Some(key))).map(|n| n.id.clone());
+        }
+        self.model.focused_pane()
+    }
+
     fn answer(&mut self, r: Result<Value, String>) {
         if let Err(e) = &r {
             tracing::warn!("{e}");
@@ -4365,13 +4378,39 @@ impl AppWindow {
             }
             "browser.open" => {
                 let url = Self::arg(a, "url").unwrap_or_default().to_owned();
-                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else {
-                    return self.fail("browser.open: no pane");
-                };
-                if let Err(e) = crate::webview::open(window, &pane, &url) {
+                let Some(pane) = self.browser_pane(a) else { return self.fail("browser.open: no such pane") };
+                let top = a.get("top").and_then(Value::as_f64).unwrap_or(0.).max(0.);
+                if let Err(e) = crate::webview::open(window, &pane, &url, top) {
                     return self.fail(format!("browser.open: {e}"));
                 }
                 cx.notify();
+            }
+            "browser.go" => {
+                let Some(pane) = self.browser_pane(a) else { return self.fail("browser.go: no such pane") };
+                if let Err(e) = crate::webview::go(&pane, Self::arg(a, "action").unwrap_or_default()) {
+                    return self.fail(format!("browser.go: {e}"));
+                }
+            }
+            "browser.sync" => {
+                // A browser pane's mod asks this every half second: its state goes to
+                // shared "browser.state.<key>" when it changed.
+                let Some(key) = Self::arg(a, "key").map(str::to_owned) else { return self.fail("browser.sync needs key") };
+                if let Some(pane) = self.browser_pane(a)
+                    && let Some(state) = crate::webview::changed(&pane)
+                {
+                    mods::set_shared(format!("browser.state.{key}"), state);
+                }
+                return;
+            }
+            "browser.new" => {
+                let key = format!("{:016x}", rand_key());
+                let url = Self::arg(a, "url").unwrap_or("").to_owned();
+                let direction = Self::arg(a, "direction").unwrap_or("right").to_owned();
+                let mut split = json!({ "direction": direction, "mod": "browser", "props": { "key": key, "url": url } });
+                if let Some(p) = Self::arg(a, "pane") {
+                    split["pane"] = json!(p);
+                }
+                return self.dispatch("pane.split", &split, person, window, cx);
             }
             "browser.status" => {
                 let mut pages = crate::webview::status();
@@ -4387,7 +4426,7 @@ impl AppWindow {
                 return self.answer(Ok(json!({ "pages": pages, "window": [size.width.as_f32(), size.height.as_f32()], "overlays": self.overlays.len() })));
             }
             "browser.close" => {
-                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return };
+                let Some(pane) = self.browser_pane(a) else { return };
                 crate::webview::close(&pane);
                 cx.notify();
             }
@@ -6593,6 +6632,7 @@ impl Render for AppWindow {
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
+        crate::webview::retain(|pane| self.model.tab_of(pane).is_some());
         crate::webview::begin_frame();
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         crate::webview::end_frame(!self.overlays.is_empty());
@@ -10657,4 +10697,12 @@ export default class Probe extends View { render() { return div().child("probe")
             bounds.left(),
         );
     }
+}
+
+/// A key for a new browser pane: unique enough among one person's panes.
+fn rand_key() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    h.finish()
 }

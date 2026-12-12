@@ -24,6 +24,10 @@ mod platform {
         /// Retained WKWebView.
         view: *mut AnyObject,
         url: String,
+        /// Points kept clear at the top of the pane's body (a mod's toolbar).
+        top: f64,
+        /// The last state published to the mod, to publish only changes.
+        published: Option<serde_json::Value>,
     }
 
     #[derive(Default)]
@@ -63,11 +67,11 @@ mod platform {
         Ok(())
     }
 
-    pub fn open(window: &Window, pane: &str, url: &str) -> Result<(), String> {
+    pub fn open(window: &Window, pane: &str, url: &str, top: f64) -> Result<(), String> {
         let existing = STATE.with(|s| s.borrow().pages.get(pane).map(|p| p.view));
         if let Some(view) = existing {
             load(view, url)?;
-            STATE.with(|s| s.borrow_mut().pages.get_mut(pane).map(|p| p.url = url.to_owned()));
+            STATE.with(|s| s.borrow_mut().pages.get_mut(pane).map(|p| { p.url = url.to_owned(); p.top = top; }));
             return Ok(());
         }
         let parent = content_view(window).ok_or("no window view")?;
@@ -98,7 +102,7 @@ mod platform {
             }
             return Err(e);
         }
-        STATE.with(|s| s.borrow_mut().pages.insert(pane.to_owned(), Page { view, url: url.to_owned() }));
+        STATE.with(|s| s.borrow_mut().pages.insert(pane.to_owned(), Page { view, url: url.to_owned(), top, published: None }));
         Ok(())
     }
 
@@ -113,6 +117,61 @@ mod platform {
 
     pub fn has(pane: &str) -> bool {
         STATE.with(|s| s.borrow().pages.contains_key(pane))
+    }
+
+    /// back, forward, reload or stop.
+    pub fn go(pane: &str, action: &str) -> Result<(), String> {
+        let view = STATE.with(|s| s.borrow().pages.get(pane).map(|p| p.view)).ok_or("no page on that pane")?;
+        unsafe {
+            match action {
+                "back" => { let _: *mut AnyObject = msg_send![view, goBack]; }
+                "forward" => { let _: *mut AnyObject = msg_send![view, goForward]; }
+                "reload" => { let _: *mut AnyObject = msg_send![view, reload]; }
+                "stop" => { let _: () = msg_send![view, stopLoading]; }
+                other => return Err(format!("unknown action {other:?}: back, forward, reload or stop")),
+            }
+        }
+        Ok(())
+    }
+
+    /// What the page shows now: URL, title, loading, and where it can go.
+    pub fn state(pane: &str) -> Option<serde_json::Value> {
+        let view = STATE.with(|s| s.borrow().pages.get(pane).map(|p| p.view))?;
+        unsafe {
+            let title: *mut AnyObject = msg_send![view, title];
+            let url: *mut AnyObject = msg_send![view, URL];
+            let url_text: *mut AnyObject = if url.is_null() { std::ptr::null_mut() } else { msg_send![url, absoluteString] };
+            let loading: Bool = msg_send![view, isLoading];
+            let progress: f64 = msg_send![view, estimatedProgress];
+            let back: Bool = msg_send![view, canGoBack];
+            let forward: Bool = msg_send![view, canGoForward];
+            Some(serde_json::json!({
+                "url": text(url_text), "title": text(title), "loading": loading.as_bool(),
+                "progress": (progress * 100.).round() / 100., "back": back.as_bool(), "forward": forward.as_bool(),
+            }))
+        }
+    }
+
+    /// The state if it changed since the last call (for publishing to the mod).
+    pub fn changed(pane: &str) -> Option<serde_json::Value> {
+        let now = state(pane)?;
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            let page = s.pages.get_mut(pane)?;
+            if page.published.as_ref() == Some(&now) {
+                return None;
+            }
+            page.published = Some(now.clone());
+            Some(now)
+        })
+    }
+
+    /// Closes the pages whose pane is gone.
+    pub fn retain(keep: impl Fn(&str) -> bool) {
+        let gone: Vec<String> = STATE.with(|s| s.borrow().pages.keys().filter(|k| !keep(k)).cloned().collect());
+        for pane in gone {
+            close(&pane);
+        }
     }
 
     fn text(o: *mut AnyObject) -> Option<String> {
@@ -182,9 +241,9 @@ mod platform {
 
     /// Where the pane was laid out this frame (window coordinates, top left).
     pub fn place(window: &Window, pane: &str, b: Bounds<Pixels>) {
-        let Some(view) = STATE.with(|s| {
+        let Some((view, inset)) = STATE.with(|s| {
             let s = s.borrow();
-            (!s.covered && s.drawn.contains(pane)).then(|| s.pages.get(pane).map(|p| p.view)).flatten()
+            (!s.covered && s.drawn.contains(pane)).then(|| s.pages.get(pane).map(|p| (p.view, p.top))).flatten()
         }) else {
             return;
         };
@@ -192,7 +251,7 @@ mod platform {
         unsafe {
             let flipped: Bool = msg_send![parent, isFlipped];
             let frame: NSRect = msg_send![parent, frame];
-            let (x, top, w, h) = (b.origin.x.as_f32() as f64, b.origin.y.as_f32() as f64, b.size.width.as_f32() as f64, b.size.height.as_f32() as f64);
+            let (x, top, w, h) = (b.origin.x.as_f32() as f64, b.origin.y.as_f32() as f64 + inset, b.size.width.as_f32() as f64, (b.size.height.as_f32() as f64 - inset).max(0.));
             let y = if flipped.as_bool() { top } else { frame.size.height - top - h };
             let to = NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(0.), h.max(0.)));
             let now: NSRect = msg_send![view, frame];
@@ -207,7 +266,17 @@ mod platform {
 #[cfg(not(target_os = "macos"))]
 mod platform {
     use gpui::{Bounds, Pixels, Window};
-    pub fn open(_: &Window, _: &str, _: &str) -> Result<(), String> {
+    pub fn go(_: &str, _: &str) -> Result<(), String> {
+        Err("web pages over panes are macOS only for now".into())
+    }
+    pub fn state(_: &str) -> Option<serde_json::Value> {
+        None
+    }
+    pub fn changed(_: &str) -> Option<serde_json::Value> {
+        None
+    }
+    pub fn retain(_: impl Fn(&str) -> bool) {}
+    pub fn open(_: &Window, _: &str, _: &str, _: f64) -> Result<(), String> {
         Err("web pages over panes are macOS only for now".into())
     }
     pub fn close(_: &str) -> bool {

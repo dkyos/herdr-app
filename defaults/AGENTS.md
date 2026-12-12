@@ -925,7 +925,7 @@ The main ones:
   out of the sidebar and machine pickers. When an SSH entry shadows a herd
   member, Switch to herd removes only the SSH entry.
 - Window: `window.minimize`, `window.maximize` (or back), `window.close`, `window.tile {side?}` (macOS: the left or right half of its screen; `window()?.tiled` is then true) and `window.untile` (back where it was).
-- Web page (prototype, macOS): `browser.open {url, pane?}` shows a page over a pane (default: the focused one; again: loads the URL there), `browser.close {pane?}` takes it away, `browser.status` reports each page (URL, title, frame, hidden, keyboard). The page is a native view above the window: it hides while a menu, popup or dialog is open.
+- Web page (prototype, macOS): `browser.new {url?, direction?, pane?}` splits in a browser pane (the `browser` mod: address bar, back, forward, reload), `browser.go {action, pane?|key?}` (back, forward, reload, stop), `browser.sync {key}` (the mod's: page state to shared `browser.state.<key>`), `browser.open {url, pane?|key?, top?}` shows a page over a pane (default: the focused one; again: loads the URL there), `browser.close {pane?}` takes it away, `browser.status` reports each page (URL, title, frame, hidden, keyboard). The page is a native view above the window: it hides while a menu, popup or dialog is open.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
 When the user runs a command without a required name (a key, a click), Herdr

@@ -401,6 +401,14 @@
     "Opening…": "여는 중…",
     "macOS didn't let Herdr control Chrome: allow it in System Settings → Privacy & Security → Automation.": "macOS가 Herdr의 Chrome 제어를 막았습니다. 시스템 설정 → 개인정보 보호 및 보안 → 자동화에서 허용해 주세요.",
     "Chrome didn't open.": "Chrome이 열리지 않았습니다.",
-    "Open page": "열기"
+    "Open page": "열기",
+    "Browser": "브라우저",
+    "Open a browser pane": "브라우저 패널 열기",
+    "Search or enter an address": "검색어 또는 주소 입력",
+    "Forward": "앞으로",
+    "Reload": "새로고침",
+    "Stop": "중지",
+    "Open in your browser": "기본 브라우저에서 열기",
+    "This browser pane has no key: open one with the palette's \"Open a browser pane\".": "이 브라우저 패널에는 key가 없습니다. 팔레트의 \"브라우저 패널 열기\"로 여세요."
   }
 }

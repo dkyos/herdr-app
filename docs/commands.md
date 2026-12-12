@@ -681,6 +681,34 @@ Put the window on the left or right half of its screen (side: left, the default,
 | `side` | no |
 | `zoom` | no |
 
+## `browser.new`
+
+Prototype (macOS): split a pane (default: the focused one; direction right or down) with a browser pane: an address bar and a web page (url: the first page).
+
+| Argument | Required |
+|---|---|
+| `url` | no |
+| `direction` | no |
+| `pane` | no |
+
+## `browser.go`
+
+Prototype (macOS): a web page over a pane goes back, forward, reloads or stops (action).
+
+| Argument | Required |
+|---|---|
+| `action` | yes |
+| `pane` | no |
+| `key` | no |
+
+## `browser.sync`
+
+Prototype (macOS): for the browser mod: publish its page's URL, title and loading to shared browser.state.<key> when they changed.
+
+| Argument | Required |
+|---|---|
+| `key` | yes |
+
 ## `browser.open`
 
 Prototype (macOS): show a web page over a pane (default: the focused one), or load the URL in the page already there. The page hides while a menu, popup or dialog is open.
@@ -689,6 +717,8 @@ Prototype (macOS): show a web page over a pane (default: the focused one), or lo
 |---|---|
 | `url` | yes |
 | `pane` | no |
+| `key` | no |
+| `top` | no |
 
 ## `browser.status`
 
@@ -703,6 +733,7 @@ Prototype (macOS): take the web page off a pane (default: the focused one).
 | Argument | Required |
 |---|---|
 | `pane` | no |
+| `key` | no |
 
 ## `window.untile`
 

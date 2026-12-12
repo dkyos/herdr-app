@@ -31,7 +31,7 @@ put() { # put <file> <dir>
   cp "$1" "$last"
 }
 mkdir -p "$app/mods"
-for m in sheet-side-tabs claude-sessions better-search side-browser; do
+for m in sheet-side-tabs claude-sessions better-search side-browser browser; do
   mkdir -p "$app/mods/$m"
   # mod.json first: a mod that shows up before its manifest is opened as a layout block,
   # not as the popup its manifest describes.
@@ -45,7 +45,8 @@ mkdir -p "$app/i18n"
 for f in "$here/i18n/"*.json; do put "$f" "$app/i18n"; done
 if [ -n "$kept" ]; then echo "Kept the copies edited in place in $backup"; fi
 
-# Better Search opens with cmd-alt-p, which Herdr leaves free; a key already set there stays.
+# Keys Herdr leaves free: cmd-alt-p opens Better Search, cmd-alt-b a browser pane. A key
+# already set there stays.
 /usr/bin/python3 -I - "$app/keys.json" <<'PY'
 import json, os, shutil, sys, tempfile
 path = sys.argv[1]
@@ -54,12 +55,15 @@ if os.path.exists(path):
     with open(path, encoding="utf-8") as f:
         keys = json.load(f)
 glob = keys.setdefault("global", {})
-if not isinstance(glob, dict) or "cmd-alt-p" in glob:
+wanted = [("cmd-alt-p", "mod.open:better-search", "Better Search"), ("cmd-alt-b", "browser.new", "a new browser pane")]
+added = [w for w in wanted if isinstance(glob, dict) and w[0] not in glob]
+if not added:
     sys.exit(0)
-glob["cmd-alt-p"] = "mod.open:better-search"
+for key, command, _ in added:
+    glob[key] = command
 real = os.path.realpath(path)
 if os.path.exists(real):
-    shutil.copy2(real, path + ".before-better-search")
+    shutil.copy2(real, path + ".before-personal-keys")
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".keys.", suffix=".tmp")
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -71,7 +75,8 @@ try:
 except BaseException:
     os.unlink(tmp)
     raise
-print("Bound cmd-alt-p to Better Search")
+for key, _, what in added:
+    print(f"Bound {key} to {what}")
 PY
 
 # The scripts that save Claude Code's plan-limit reading, updated with the mods (a status

@@ -48,3 +48,12 @@ the button is lit; it then offers to bring Chrome forward or close it.
 macOS asks once whether Herdr may control Google Chrome. If it was refused, allow it in
 System Settings → Privacy & Security → Automation. The window placing is the fork's
 `window.tile` / `window.untile` commands; the mod is `personal/mods/side-browser`.
+
+## Browser panes (prototype)
+
+cmd-alt-b (or the palette's "Open a browser pane") splits the focused pane with a browser:
+an address bar with back, forward, reload and "open in your browser", over a web page the
+fork draws natively (WebKit) in the pane. The page follows the pane as it moves or resizes,
+hides with its tab or behind a zoomed neighbour and while a menu or dialog is open, and
+comes back after a restart. Herdr's keys still work while the page has the keyboard.
+Logins are WebKit's own, not Chrome's.

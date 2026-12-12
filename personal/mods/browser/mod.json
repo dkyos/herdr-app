@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Browser",
+  "palette": [
+    { "title": "Open a browser pane", "command": "browser.new", "args": { "direction": "right" }, "words": "browser web page url split side" }
+  ]
+}
