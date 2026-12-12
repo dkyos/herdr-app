@@ -699,6 +699,16 @@ Prototype (macOS): split a pane (default: the focused one; direction right or do
 | `direction` | no |
 | `pane` | no |
 
+## `browser.zoom`
+
+Prototype (macOS): zoom a page alone: in, out or reset. Cmd-+/-/0 do it for a page holding the keyboard.
+
+| Argument | Required |
+|---|---|
+| `action` | yes |
+| `pane` | no |
+| `key` | no |
+
 ## `browser.go`
 
 Prototype (macOS): a web page over a pane goes back, forward, reloads or stops (action).

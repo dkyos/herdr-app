@@ -410,6 +410,9 @@
     "Stop": "중지",
     "Open in your browser": "기본 브라우저에서 열기",
     "This browser pane has no key: open one with the palette's \"Open a browser pane\".": "이 브라우저 패널에는 key가 없습니다. 팔레트의 \"브라우저 패널 열기\"로 여세요.",
-    "Show the browser panel": "브라우저 패널 보이기/숨기기"
+    "Show the browser panel": "브라우저 패널 보이기/숨기기",
+    "Zoom the page out": "페이지 축소",
+    "Zoom the page in": "페이지 확대",
+    "Actual size": "실제 크기"
   }
 }

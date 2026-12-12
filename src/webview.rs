@@ -166,6 +166,10 @@ mod platform {
         true
     }
 
+    pub fn any() -> bool {
+        STATE.with(|s| !s.borrow().pages.is_empty())
+    }
+
     pub fn has(pane: &str) -> bool {
         STATE.with(|s| s.borrow().pages.contains_key(pane))
     }
@@ -185,6 +189,24 @@ mod platform {
         Ok(())
     }
 
+    /// The page's zoom steps, as Safari's.
+    const ZOOMS: [f64; 12] = [0.5, 0.67, 0.75, 0.85, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+    const GUTTER: f64 = 4.;
+
+    /// Zooms the page alone (in, out or reset) and returns its new zoom.
+    pub fn zoom(pane: &str, action: &str) -> Result<f64, String> {
+        let view = STATE.with(|s| s.borrow().pages.get(pane).map(|p| p.view)).ok_or("no page on that pane")?;
+        let now: f64 = unsafe { msg_send![view, pageZoom] };
+        let next = match action {
+            "in" => ZOOMS.iter().copied().find(|z| *z > now + 0.001).unwrap_or(now),
+            "out" => ZOOMS.iter().rev().copied().find(|z| *z < now - 0.001).unwrap_or(now),
+            "reset" => 1.0,
+            other => return Err(format!("unknown zoom {other:?}: in, out or reset")),
+        };
+        unsafe { let _: () = msg_send![view, setPageZoom: next]; }
+        Ok(next)
+    }
+
     /// What the page shows now: URL, title, loading, and where it can go.
     pub fn state(pane: &str) -> Option<serde_json::Value> {
         let view = STATE.with(|s| s.borrow().pages.get(pane).map(|p| p.view))?;
@@ -196,7 +218,9 @@ mod platform {
             let progress: f64 = msg_send![view, estimatedProgress];
             let back: Bool = msg_send![view, canGoBack];
             let forward: Bool = msg_send![view, canGoForward];
+            let zoom: f64 = msg_send![view, pageZoom];
             Some(serde_json::json!({
+                "zoom": (zoom * 100.).round() / 100.,
                 "url": text(url_text), "title": text(title), "loading": loading.as_bool(),
                 "progress": (progress * 100.).round() / 100., "back": back.as_bool(), "forward": forward.as_bool(),
             }))
@@ -302,7 +326,14 @@ mod platform {
         unsafe {
             let flipped: Bool = msg_send![parent, isFlipped];
             let frame: NSRect = msg_send![parent, frame];
-            let (x, top, w, h) = (b.origin.x.as_f32() as f64, b.origin.y.as_f32() as f64 + inset, b.size.width.as_f32() as f64, (b.size.height.as_f32() as f64 - inset).max(0.));
+            // A gutter at the sides and bottom keeps the dividers' grab strips on the app's
+            // view: a page there takes the mouse.
+            let (x, top, w, h) = (
+                b.origin.x.as_f32() as f64 + GUTTER,
+                b.origin.y.as_f32() as f64 + inset,
+                b.size.width.as_f32() as f64 - 2. * GUTTER,
+                (b.size.height.as_f32() as f64 - inset - GUTTER).max(0.),
+            );
             let y = if flipped.as_bool() { top } else { frame.size.height - top - h };
             let to = NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(0.), h.max(0.)));
             let now: NSRect = msg_send![view, frame];
@@ -320,6 +351,9 @@ mod platform {
     pub fn go(_: &str, _: &str) -> Result<(), String> {
         Err("web pages over panes are macOS only for now".into())
     }
+    pub fn zoom(_: &str, _: &str) -> Result<f64, String> {
+        Err("web pages over panes are macOS only for now".into())
+    }
     pub fn state(_: &str) -> Option<serde_json::Value> {
         None
     }
@@ -335,6 +369,9 @@ mod platform {
         Err("web pages over panes are macOS only for now".into())
     }
     pub fn close(_: &str) -> bool {
+        false
+    }
+    pub fn any() -> bool {
         false
     }
     pub fn has(_: &str) -> bool {

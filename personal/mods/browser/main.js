@@ -74,6 +74,16 @@ export default class BrowserPane extends View {
       .text_color(enabled ? t.muted : t.dim).opacity(enabled ? 1 : 0.45).accessibility_label(label).tooltip(label)
       .when(enabled, el => el.cursor_pointer().hover(st => st.bg(t.hover).text_color(t.foreground)).on_click(action))
       .child(svg(`mods/browser/${path}.svg`).size(14));
+    // The page's own zoom, apart from the app's cmd-+/-: shown when it is not 100%.
+    const zoomBy = action => { run("browser.zoom", { key: this.key, action }); run("browser.sync", { key: this.key }); };
+    const zoom = Math.round((s?.zoom ?? 1) * 100);
+    const textButton = (id, text, label, action) => h_flex().id(id).h(26).min_w(22).px(4).flex_none().items_center().justify_center()
+      .rounded(6).text_size(12.5).text_color(t.muted).accessibility_label(label).tooltip(label).cursor_pointer()
+      .hover(st => st.bg(t.hover).text_color(t.foreground)).on_click(action).child(text);
+    const zoomGroup = h_flex().flex_none().items_center().ml(2)
+      .child(textButton("zoom-out", "−", tr("Zoom the page out"), () => zoomBy("out")))
+      .when(zoom !== 100, el => el.child(textButton("zoom-reset", `${zoom}%`, tr("Actual size"), () => zoomBy("reset"))))
+      .child(textButton("zoom-in", "+", tr("Zoom the page in"), () => zoomBy("in")));
     const loading = Boolean(s?.loading);
     const bar = h_flex().id("browser-bar").h(BAR).flex_none().px(6).gap(2).items_center().border_b(1).border_color(t.border).bg(t.background)
       .child(icon("back", "arrow-left", tr("Back"), Boolean(s?.back), () => run("browser.go", { key: this.key, action: "back" })))
@@ -85,6 +95,7 @@ export default class BrowserPane extends View {
           .bg(t.raised).text_size(12.5).text_color(t.foreground))
         .when(loading && typeof s?.progress === "number", el => el.child(div().absolute().left(2).bottom(1).h(2).rounded(1)
           .bg(t.accent).w(`${Math.max(4, Math.min(100, s.progress * 100))}%`))))
+      .when(Boolean(this.key), el => el.child(zoomGroup))
       .child(icon("external", "external", tr("Open in your browser"), Boolean(s?.url), () => exec("/usr/bin/open", [s.url])));
     const body = this.key ? div().flex_1().min_h(0).bg(t.background)
       : div().flex_1().p(16).text_size(12.5).text_color(t.dim).child(tr("This browser pane has no key: open one with the palette's \"Open a browser pane\"."));

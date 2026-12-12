@@ -4331,6 +4331,11 @@ impl AppWindow {
                 }
                 self.write_person(|p| p.language = (code != crate::i18n::ENGLISH).then_some(code), window, cx);
             }
+            // With a page holding the keyboard, cmd-+/-/0 zoom that page alone.
+            "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" if crate::webview::keyboard_pane().is_some() => {
+                let pane = crate::webview::keyboard_pane().unwrap_or_default();
+                let _ = crate::webview::zoom(&pane, name.trim_start_matches("app.zoom_"));
+            }
             "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" => {
                 let zoom = settings::next_zoom(match name {
                     "app.zoom_in" => 1,
@@ -4425,6 +4430,13 @@ impl AppWindow {
                     }
                 }
                 return;
+            }
+            "browser.zoom" => {
+                let Some(pane) = self.browser_pane(a) else { return self.fail("browser.zoom: no such pane") };
+                match crate::webview::zoom(&pane, Self::arg(a, "action").unwrap_or_default()) {
+                    Ok(z) => return self.answer(Ok(json!({ "zoom": z }))),
+                    Err(e) => return self.fail(format!("browser.zoom: {e}")),
+                }
             }
             "browser.go" => {
                 let Some(pane) = self.browser_pane(a) else { return self.fail("browser.go: no such pane") };
@@ -5758,7 +5770,7 @@ impl AppWindow {
                         && this.require_document(space.machine.as_deref()).is_err() { return; }
                     this.drag = Some(Drag { container: container.clone(), index, axis });
                     cx.stop_propagation();
-                    if tracks_drag_color {
+                    if tracks_drag_color || crate::webview::any() {
                         cx.notify();
                     }
                 }));
@@ -6695,7 +6707,8 @@ impl Render for AppWindow {
         }
         crate::webview::begin_frame();
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
-        crate::webview::end_frame(!self.overlays.is_empty());
+        // A page under the pointer takes the mouse from a divider being dragged: none shows meanwhile.
+        crate::webview::end_frame(!self.overlays.is_empty() || self.drag.is_some());
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.

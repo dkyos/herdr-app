@@ -119,6 +119,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("window.tile", &[opt("side"), opt("zoom")], "Put the window on the left or right half of its screen (side: left, the default, or right), remembering where it was (macOS). A split tab shows its focused pane alone until window.untile, unless zoom is false."),
     cmd("browser.panel", &[opt("url")], "Prototype (macOS): show the side panel's browser with a URL; without one, show it or hide it again."),
     cmd("browser.new", &[opt("url"), opt("direction"), opt("pane")], "Prototype (macOS): split a pane (default: the focused one; direction right or down) with a browser pane: an address bar and a web page (url: the first page)."),
+    cmd("browser.zoom", &[req("action"), opt("pane"), opt("key")], "Prototype (macOS): zoom a page alone: in, out or reset. Cmd-+/-/0 do it for a page holding the keyboard."),
     cmd("browser.go", &[req("action"), opt("pane"), opt("key")], "Prototype (macOS): a web page over a pane goes back, forward, reloads or stops (action)."),
     cmd("browser.sync", &[req("key")], "Prototype (macOS): for the browser mod: publish its page's URL, title and loading to shared browser.state.<key> when they changed."),
     cmd("browser.open", &[req("url"), opt("pane"), opt("key"), opt("top"), opt("keep")], "Prototype (macOS): show a web page over a pane (default: the focused one), or load the URL in the page already there. The page hides while a menu, popup or dialog is open."),
