@@ -137,7 +137,9 @@ mod platform {
                 let url_text: *mut AnyObject = if url.is_null() { std::ptr::null_mut() } else { msg_send![url, absoluteString] };
                 let window: *mut AnyObject = msg_send![p.view, window];
                 let first: *mut AnyObject = if window.is_null() { std::ptr::null_mut() } else { msg_send![window, firstResponder] };
-                let has_keys: Bool = if first.is_null() { Bool::NO } else { msg_send![first, isDescendantOf: p.view] };
+                // The first responder can be the window itself, which isn't a view.
+                let is_view: Bool = if first.is_null() { Bool::NO } else { msg_send![first, isKindOfClass: class("NSView").unwrap()] };
+                let has_keys: Bool = if is_view.as_bool() { msg_send![first, isDescendantOf: p.view] } else { Bool::NO };
                 serde_json::json!({
                     "pane": pane, "asked": p.url, "url": text(url_text), "title": text(title),
                     "loading": loading.as_bool(), "progress": progress, "hidden": hidden.as_bool(),
