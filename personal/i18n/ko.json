@@ -381,6 +381,16 @@
     "Resumed {n} Claude chats:": "Claude 대화 {n}개를 다시 열었습니다:",
     "Typing claude --resume into panes at a bare shell…": "셸만 남은 창에 claude --resume을 입력하는 중…",
     "Unfold": "펼치기",
-    "{n} Claude chats come back after a restart.": "재시작하면 Claude 대화 {n}개가 다시 열립니다."
+    "{n} Claude chats come back after a restart.": "재시작하면 Claude 대화 {n}개가 다시 열립니다.",
+    "Couldn't read the sessions: is the claude-sessions mod installed?": "세션을 읽지 못했습니다. claude-sessions mod가 설치되어 있나요?",
+    "{n}%/h since it opened": "시작 후 시간당 {n}%",
+    "at this pace, runs out {time}": "이 속도면 {time}에 소진",
+    "{day}: {total} tokens\noutput {output} · cache read {read}\ncache write {write} · input {input}\n{prompts} prompts · {replies} replies": "{day}: 토큰 {total}\n출력 {output} · 캐시 읽기 {read}\n캐시 쓰기 {write} · 입력 {input}\n프롬프트 {prompts}개 · 응답 {replies}개",
+    "{day}: no Claude Code use": "{day}: Claude Code 사용 없음",
+    "Tokens, last 30 days": "최근 30일 토큰",
+    "today {n}": "오늘 {n}",
+    "{n} active days · {avg} a day on those": "사용한 날 {n}일 · 하루 평균 {avg}",
+    "When the plan limits were last read (the status line of a Claude Code reply)": "플랜 한도를 마지막으로 읽은 때 (Claude Code 응답의 상태 표시줄)",
+    "{label}: {n}% used": "{label}: {n}% 사용"
   }
 }

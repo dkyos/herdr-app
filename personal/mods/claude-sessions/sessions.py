@@ -881,6 +881,31 @@ def usage():
             "recorded": len(history)}
 
 
+def glance(days=30):
+    """For the sidebar: the plan limits now (with when each runs out at its pace) and the
+    tokens of the last `days` days, a row a day, oldest first, from the session files."""
+    today = datetime.date.today()
+    since = (today - datetime.timedelta(days=days - 1)).isoformat()
+    daily = {}
+    for _, st in index():
+        for d, r in st["days"].items():
+            if d >= since:
+                acc = daily.setdefault(d, [0] * 7)
+                for i, n in enumerate(r):
+                    acc[i] += n
+    rows = []
+    for i in range(days):
+        d = (today - datetime.timedelta(days=days - 1 - i)).isoformat()
+        r = daily.get(d, [0] * 7)
+        rows.append({"date": d, "prompts": r[0], "replies": r[1], "input": r[3], "output": r[4],
+                     "cacheRead": r[5], "cacheWrite": r[6]})
+    limits = usage()
+    for w in limits.get("windows", []):
+        w.pop("points", None)
+    limits.pop("fiveHourPeaks", None)
+    return {"limits": limits, "daily": rows}
+
+
 def trash(path):
     path = checked(path)
     sid = os.path.basename(path)[:-len(".jsonl")]
@@ -910,6 +935,8 @@ def main(argv):
         result = search(argv[2])
     elif cmd == "usage" and len(argv) == 2:
         result = usage()
+    elif cmd == "glance" and len(argv) == 2:
+        result = glance()
     elif cmd == "stats" and len(argv) <= 3:
         result = stats(int(argv[2]) if len(argv) == 3 else 30)
     elif cmd == "last-trash" and len(argv) == 2:
