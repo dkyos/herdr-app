@@ -31,9 +31,9 @@ put() { # put <file> <dir>
   cp "$1" "$last"
 }
 mkdir -p "$app/mods"
-for m in sheet-side-tabs claude-sessions; do
+for m in sheet-side-tabs claude-sessions better-search; do
   mkdir -p "$app/mods/$m"
-  for f in "$here/mods/$m/"*.js "$here/mods/$m/mod.json" "$here/mods/$m/"*.py; do
+  for f in "$here/mods/$m/"*.js "$here/mods/$m/mod.json" "$here/mods/$m/mod.schema.json" "$here/mods/$m/"*.py; do
     if [ -f "$f" ]; then put "$f" "$app/mods/$m"; fi
   done
 done
@@ -42,6 +42,35 @@ mkdir -p "$app/i18n"
 for f in "$here/i18n/"*.json; do put "$f" "$app/i18n"; done
 if [ -n "$kept" ]; then echo "Kept the copies edited in place in $backup"; fi
 
+# Better Search opens with cmd-alt-p, which Herdr leaves free; a key already set there stays.
+/usr/bin/python3 -I - "$app/keys.json" <<'PY'
+import json, os, shutil, sys, tempfile
+path = sys.argv[1]
+keys = {}
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as f:
+        keys = json.load(f)
+glob = keys.setdefault("global", {})
+if not isinstance(glob, dict) or "cmd-alt-p" in glob:
+    sys.exit(0)
+glob["cmd-alt-p"] = "mod.open:better-search"
+real = os.path.realpath(path)
+if os.path.exists(real):
+    shutil.copy2(real, path + ".before-better-search")
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".keys.", suffix=".tmp")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(keys, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    if os.path.exists(real):
+        shutil.copymode(real, tmp)
+    os.replace(tmp, real)
+except BaseException:
+    os.unlink(tmp)
+    raise
+print("Bound cmd-alt-p to Better Search")
+PY
+
 # The scripts that save Claude Code's plan-limit reading, updated with the mods (a status
 # line of your own may call them directly).
 mkdir -p "$claude" "$HOME/.cache/claude-usage"
@@ -49,6 +78,57 @@ cp "$here/claude/usage-statusline.sh" "$claude/herdr-usage-statusline.sh"
 cp "$here/claude/usage-history.sh" "$claude/herdr-usage-history.sh"
 cp "$here/claude/usage-save.sh" "$claude/herdr-usage-save.sh"
 chmod +x "$claude/herdr-usage-statusline.sh"
+
+# The hook that remembers which Claude chat runs in which Herdr terminal, so the sidebar can
+# resume them after a restart. Added to the SessionStart and SessionEnd hooks once, next to
+# any already there; settings.json is backed up first and replaced in one step.
+cp "$here/claude/resume-hook.py" "$claude/herdr-resume-hook.py"
+/usr/bin/python3 -I - "$claude/settings.json" <<'PY'
+import json, os, shutil, sys, tempfile
+path = sys.argv[1]
+command = "/usr/bin/python3 -I ~/.claude/herdr-resume-hook.py"
+settings = {}
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as f:
+        settings = json.load(f)
+hooks = settings.get("hooks")
+if hooks is None:
+    hooks = {}
+if not isinstance(hooks, dict):
+    print("Left settings.json alone: its hooks aren't an object")
+    sys.exit(0)
+changed = False
+for event in ("SessionStart", "SessionEnd"):
+    groups = hooks.get(event) or []
+    if not isinstance(groups, list):
+        print("Left settings.json alone: hooks." + event + " isn't a list")
+        sys.exit(0)
+    if any("herdr-resume-hook" in str(h.get("command", "")) for g in groups if isinstance(g, dict)
+           for h in (g.get("hooks") or []) if isinstance(h, dict)):
+        continue
+    groups.append({"hooks": [{"type": "command", "command": command, "timeout": 5}]})
+    hooks[event] = groups
+    changed = True
+if not changed:
+    sys.exit(0)
+settings["hooks"] = hooks
+real = os.path.realpath(path)
+if os.path.exists(real):
+    shutil.copy2(real, path + ".before-herdr-resume")
+    print("Saved the old settings as", path + ".before-herdr-resume")
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".settings.", suffix=".tmp")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(settings, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    if os.path.exists(real):
+        shutil.copymode(real, tmp)
+    os.replace(tmp, real)
+except BaseException:
+    os.unlink(tmp)
+    raise
+print("Claude chats in Herdr terminals are now remembered for a restart")
+PY
 if [ -n "$mods_only" ]; then
   echo "Updated the personal mods, their words and the usage scripts"
   exit 0

@@ -6,6 +6,7 @@
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, tr, watchFolder, window, checking, layoutOptions } from "herdr";
+import { changeFolder, fileSpace, folderData, foldersOf, newSpaceIn, settlePending } from "./folders.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -352,7 +353,7 @@ export class SpaceList {
   }
 
   menu(w) {
-    openOverlay({ mod: "sheet-side-tabs", kind: "popup", width: 216, height: 260, props: { menu: "space", space: w.id } });
+    openOverlay({ mod: "sheet-side-tabs", kind: "popup", width: 216, height: 360, props: { menu: "space", space: w.id } });
   }
 
   orderingDue(now, ms) {
@@ -414,8 +415,13 @@ export class SpaceList {
     const rows = this.ordered(sp, ms);
     const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
     const ps = collapsed ? [] : panes();
+    // Folders: which one each space is in; a colored folder colors its spaces.
+    const data = folderData();
+    const everyPane = collapsed ? panes() : ps;
+    this.folderOf = foldersOf(sp, s => place(s, everyPane), data);
+    const folderById = new Map(data.list.map(f => [f.id, f]));
     const draw = r => {
-      const fill = markFill(t, colors[r.w.id]);
+      const fill = markFill(t, folderById.get(this.folderOf.get(r.w.id))?.color ?? colors[r.w.id]);
       if (collapsed) return this.compact(r, t, fill);
       // The space's tabs under it, in one child so the list's scroll positions stay the same.
       const tabs = this.tabRows(r, t, ps);
@@ -440,9 +446,10 @@ export class SpaceList {
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : tr("Loading…"));
     if (!remote.length) {
-      if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
-      return rows.map(draw);
+      if (loading(null) && !rows.length && !data.list.length) return [loadingRow(null)];
+      const { items, active } = this.withFolders(rows, true, collapsed, t, draw, data);
+      this.activeAt = active;
+      return items;
     }
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
@@ -499,12 +506,112 @@ export class SpaceList {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? tr("Copied") : tr("Copy"))))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
+      const filed = this.withFolders(mine, m === null, collapsed, t, draw, data);
+      const items = [cell(head), ...guidance, ...(folded ? [] : filed.items.length ? filed.items : [loading(m) ? loadingRow(m) : cell(empty)])];
+      const first = folded ? -1 : filed.active;
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
     });
+  }
+
+  // One machine's rows with its folders: each folder's header, then its spaces (a worktree
+  // stays under its checkout's space), then the spaces in no folder. `empty`: show folders
+  // with no spaces here too (this computer's group). The rail shows no headers.
+  withFolders(rows, empty, collapsed, t, draw, data) {
+    const chunks = [];
+    for (const r of rows) {
+      if (r.tree && chunks.length) chunks[chunks.length - 1].push(r);
+      else chunks.push([r]);
+    }
+    const known = new Set(data.list.map(f => f.id));
+    const byFolder = new Map();
+    const loose = [];
+    for (const c of chunks) {
+      const f = this.folderOf.get(c[0].w.id);
+      if (f && known.has(f)) {
+        if (!byFolder.has(f)) byFolder.set(f, []);
+        byFolder.get(f).push(...c);
+      } else loose.push(...c);
+    }
+    const items = [];
+    let active = -1;
+    // Inside a folder, a space sits a step in under the folder's name.
+    const put = (list, inside) => {
+      for (const r of list) {
+        if (r.w.active && active < 0) active = items.length;
+        items.push(inside && !collapsed ? div().flex_none().pl(12).child(draw(r)) : draw(r));
+      }
+    };
+    for (const f of data.list) {
+      const mine = byFolder.get(f.id) ?? [];
+      if (!mine.length && (!empty || collapsed)) continue;
+      if (collapsed) { put(mine, false); continue; }
+      items.push(this.folderRow(f, mine, t));
+      if (!f.folded) put(mine, true);
+    }
+    put(loose, false);
+    return { items, active };
+  }
+
+  // A folder's header: click folds it, right-click for its menu, drop a space on it to file
+  // it there, + makes a new space in it. Folded, it still shows when a space in it needs you.
+  folderRow(f, rows, t) {
+    const list = rows.map(r => r.w);
+    const needs = list.some(w => w.status === "blocked");
+    const done = list.some(w => w.status === "done");
+    const target = `folder:${f.id}`;
+    const dropping = this.pressed !== null && this.over === target;
+    return h_flex()
+      .id(`folder-${f.id}`)
+      .h(28)
+      .flex_none()
+      .px(8)
+      .gap(7)
+      .items_center()
+      .rounded(7)
+      .text_size(12.5)
+      .text_color(t.muted)
+      .cursor_pointer()
+      .when(dropping, el => el.bg(t.selected).border_1().border_color(t.accent))
+      .when(!dropping, el => el.hover(s => s.bg(t.hover).text_color(t.foreground)))
+      .on_mouse_move((_e, cx) => {
+        if (this.pressed === null || this.over === target) return;
+        this.over = target;
+        cx.notify();
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        if (this.pressed === null) return;
+        const from = this.pressed;
+        this.pressed = this.over = null;
+        this.droppedAt = Date.now();
+        fileSpace(from, f.id);
+        cx.notify();
+      })
+      .on_click((_e, cx) => {
+        // The click that ends a drop doesn't fold.
+        if (Date.now() - (this.droppedAt ?? 0) < 400) return;
+        changeFolder(f.id, { folded: !f.folded });
+        cx.notify();
+      })
+      .on_mouse_down("right", () => openOverlay({ mod: "sheet-side-tabs", kind: "popup", width: 216, height: 300,
+        props: { menu: "folder", folder: f.id } }))
+      .tooltip((f.rules ?? []).length ? tr("Collects spaces in: {rules}", { rules: f.rules.join(", ") }) : f.name)
+      .child(svg(`mods/workspace-chrome/chevron-${f.folded ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim))
+      .child(svg("mods/workspace-chrome/folder.svg").size(14).flex_none().text_color(f.color ? markFill(t, f.color) : t.dim))
+      .child(div().flex_1().min_w(0).truncate().font_medium().child(f.name))
+      .when(f.folded && (needs || done), el => el.child(div().size(6).rounded(3).flex_none().bg(needs ? t.blocked : t.done)))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(String(list.length)))
+      .child(div().id(`folder-new-${f.id}`).flex_none().px(4).rounded(4).text_color(t.dim)
+        .hover(s => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(tr("New space in this folder"))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          newSpaceIn(f.id);
+          run("space.new", { machine: list[0]?.machine ?? "" });
+        })
+        .child("+"));
   }
 
   // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
@@ -627,6 +734,9 @@ export class SpaceList {
     if (over === w.id && from !== w.id) {
       const index = spaces().findIndex(s => s.id === w.id);
       if (index !== -1) run("space.move", { id: from, index: index + 1 });
+      // Dropped among another folder's spaces: it joins that folder (or none).
+      const there = this.folderOf?.get(w.id) ?? "";
+      if ((this.folderOf?.get(from) ?? "") !== there) fileSpace(from, there);
     } else if (from === w.id) run("space.select", { id: w.id });
     cx.notify();
   }
@@ -720,6 +830,7 @@ export class SpaceList {
       changed = true;
     }
     if (changed) setShared("space.colors", colors);
+    settlePending(sp);
     return this.grouped(t, collapsed, sp, ms, colors);
   }
 }

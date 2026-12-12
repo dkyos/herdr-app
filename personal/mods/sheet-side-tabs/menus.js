@@ -2,6 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, tr, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+import { changeFolder, deleteFolder, fileSpace, folderData, foldersOf, newSpaceIn } from "./folders.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -61,6 +62,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
+    if (options.menu === "folder") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -126,19 +128,74 @@ export class SidebarMenu {
       ...(this.git ? [worktree(tr("New worktree"), "new"), worktree(tr("Open worktree"), "open")] : []),
       ...(this.git === "linked" ? [worktree(tr("Remove worktree"), "remove")] : []),
       { label: tr("Color"), color: true, icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      { label: tr("Folder"), folders: true, icon: "folder", action: () => { this.folders = !this.folders; } },
       { ...command(tr("Close"), "x", "space.close"), separated: true },
     ];
   }
 
+  // The folders a space can go in, under its menu's Folder row.
+  folderChoices(t) {
+    const id = this.options.space;
+    const space = spaces().find(s => s.id === id);
+    const data = folderData();
+    const current = space ? foldersOf([space], s => place(s, panes()), data).get(id) ?? "" : "";
+    const close = () => closeOverlay(props().overlay);
+    const choice = (key, label, glyph, color, checked, action) => h_flex().id(`folder-choice-${key}`).h(28).pl(30).pr(8).gap(8)
+      .rounded(7).items_center().flex_none().text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
+      .on_click(() => { action(); close(); })
+      .child(icon(glyph, 13).text_color(color ?? t.muted))
+      .child(div().flex_1().truncate().child(label))
+      .when(checked, el => el.child(icon("check", 13)));
+    return [
+      ...data.list.map(f => choice(f.id, f.name, "folder", f.color ? markFill(t, f.color) : null, current === f.id,
+        () => fileSpace(id, f.id))),
+      choice("none", tr("No folder"), "minus", null, current === "", () => fileSpace(id, "")),
+      choice("new", tr("New folder…"), "folder-plus", null, false,
+        () => openOverlay({ mod: "sheet-side-tabs", kind: "dialog", width: 420, props: { menu: "folder-edit", space: id } })),
+    ];
+  }
+
+  folderItems() {
+    const id = this.options.folder;
+    const folder = folderData().list.find(f => f.id === id);
+    const close = () => closeOverlay(props().overlay);
+    if (!folder) return [];
+    const first = spaces().find(s => this.folderOf?.get(s.id) === id);
+    return [
+      { label: tr("Edit folder…"), icon: "square-pen", action: () => {
+        close();
+        openOverlay({ mod: "sheet-side-tabs", kind: "dialog", width: 420, props: { menu: "folder-edit", folder: id } });
+      } },
+      { label: tr("New space here"), icon: "plus", action: () => {
+        close();
+        newSpaceIn(id);
+        run("space.new", { machine: first?.machine ?? "" });
+      } },
+      { label: folder.folded ? tr("Unfold") : tr("Fold"), icon: folder.folded ? "chevron-down" : "chevron-right",
+        action: () => { changeFolder(id, { folded: !folder.folded }); close(); } },
+      { label: tr("Color"), color: true, icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      ...(folder.color ? [{ label: tr("No color"), icon: "minus", action: () => { changeFolder(id, { color: null }); close(); } }] : []),
+      { label: tr("Delete folder"), icon: "x", separated: true, action: () => { deleteFolder(id); close(); } },
+    ];
+  }
+
   chooseColor(token) {
+    if (this.options.menu === "folder") {
+      changeFolder(this.options.folder, { color: token });
+      closeOverlay(props().overlay);
+      return;
+    }
     const id = this.options.space;
     if (spaces().some(s => s.id === id)) setShared("space.colors", { ...(shared("space.colors") ?? {}), [id]: token });
     closeOverlay(props().overlay);
   }
 
   render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems() : this.machines();
-    const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
+    const kind = this.options.menu;
+    if (kind === "folder") this.folderOf = foldersOf(spaces(), s => place(s, panes()));
+    const menu = kind === "space" ? this.spaceItems() : kind === "folder" ? this.folderItems() : this.machines();
+    const selected = kind === "folder" ? folderData().list.find(f => f.id === this.options.folder)?.color
+      : shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {
@@ -173,8 +230,10 @@ export class SidebarMenu {
           .child(div().flex_1().truncate().child(item.label))
           .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))
-          .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)));
+          .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)))
+          .when(Boolean(item.folders), el => el.child(icon(`chevron-${this.folders ? "down" : "right"}`, 11).text_color(t.dim)));
         if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];
+        if (item.folders) return this.folders ? [row, ...this.folderChoices(t)] : [row];
         if (!color || !this.colors) return [row];
         return [row, h_flex().h(33).px(6).gap(3).items_center().children(PALETTE.map(([token, name], j) =>
           h_flex().id(`swatch-${token}`).size(28).items_center().justify_center().rounded(5)

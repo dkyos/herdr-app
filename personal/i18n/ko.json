@@ -361,6 +361,26 @@
     "{n} sessions put back": "세션 {n}개를 되돌렸습니다",
     "Couldn't put the sessions back": "세션을 되돌리지 못했습니다",
     "Last cleanup {when}: {n} sessions in the Trash": "최근 정리({when}): 휴지통에 세션 {n}개",
-    "Put back": "되돌리기"
+    "Put back": "되돌리기",
+    "Claude chats aren't saved for a restart: the hook isn't in ~/.claude/settings.json. Run personal/install.sh to add it.": "재시작에 대비한 Claude 대화 저장이 꺼져 있습니다. ~/.claude/settings.json에 hook이 없습니다. personal/install.sh를 실행해 추가하세요.",
+    "Click to dismiss.": "클릭하면 닫힙니다.",
+    "Click to resume any sitting at a bare shell now.": "클릭하면 셸만 남은 창의 대화를 지금 다시 엽니다.",
+    "Collect spaces working in": "이 경로에서 작업하는 스페이스 모으기",
+    "Collects spaces in: {rules}": "이 경로의 스페이스를 모음: {rules}",
+    "Comma-separated. A folder name anywhere in the path (herdr), or a path where * is one folder name (~/github/3_*). Spaces you file by hand stay where you put them.": "쉼표로 구분합니다. 경로 중간의 폴더 이름(herdr)이나, *가 폴더 이름 하나를 뜻하는 경로(~/github/3_*)를 쓸 수 있습니다. 직접 넣은 스페이스는 그 자리에 그대로 있습니다.",
+    "Delete folder": "폴더 삭제",
+    "Edit folder": "폴더 편집",
+    "Edit folder…": "폴더 편집…",
+    "Fold": "접기",
+    "Folder name": "폴더 이름",
+    "New folder": "새 폴더",
+    "New folder…": "새 폴더…",
+    "New space here": "여기에 새 스페이스",
+    "New space in this folder": "이 폴더에 새 스페이스",
+    "No color": "색 없음",
+    "Resumed {n} Claude chats:": "Claude 대화 {n}개를 다시 열었습니다:",
+    "Typing claude --resume into panes at a bare shell…": "셸만 남은 창에 claude --resume을 입력하는 중…",
+    "Unfold": "펼치기",
+    "{n} Claude chats come back after a restart.": "재시작하면 Claude 대화 {n}개가 다시 열립니다."
   }
 }

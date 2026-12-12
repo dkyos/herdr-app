@@ -3,13 +3,16 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, keys, layout, openOverlay, panes, props, run, spaces, theme, tr, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
+import { FolderEditor } from "./folders.js";
 import { SpaceList } from "./spaces.js";
 import { UsageMeter } from "./usage.js";
+import { ClaudeResume } from "./resume.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
   init(_props, cx) {
     const options = props();
+    if (options?.menu === "folder-edit") { this.menu = new FolderEditor(options, cx); return; }
     if (options?.menu) { this.menu = new SidebarMenu(options, cx); return; }
     this.part = options?.part ?? "spaces";
     const persist = !checking();
@@ -19,6 +22,7 @@ export default class SheetSide extends View {
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
       this.usage = new UsageMeter(cx, persist);
+      this.resume = new ClaudeResume(cx, persist);
     }
   }
 
@@ -119,7 +123,11 @@ export default class SheetSide extends View {
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
       .child(this.heading(t, narrow ? "" : tr("Spaces")).mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
-        .child(this.button(t, "sheet-new-space", "plus", tr("New space"), () => run("space.new"))))
+        .when(!narrow, el => el.child(h_flex().flex_none().items_center()
+          .child(this.button(t, "sheet-new-folder", "folder-plus", tr("New folder"),
+            () => openOverlay({ mod: "sheet-side-tabs", kind: "dialog", width: 420, props: { menu: "folder-edit" } })))
+          .child(this.button(t, "sheet-new-space", "plus", tr("New space"), () => run("space.new")))))
+        .when(narrow, el => el.child(this.button(t, "sheet-new-space", "plus", tr("New space"), () => run("space.new")))))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {
@@ -144,7 +152,7 @@ export default class SheetSide extends View {
     });
     const usage = this.usage.render(t, narrow);
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(sessions).child(sort)))
+      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(h_flex().flex_none().items_center().child(this.resume.render(t)).child(sessions).child(sort))))
       .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip(tr("Older versions and agents inside tmux may not report it."))
         .child(tr("Agents show up here once they report their status."))))
