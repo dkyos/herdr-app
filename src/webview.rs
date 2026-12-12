@@ -111,6 +111,10 @@ mod platform {
         true
     }
 
+    pub fn has(pane: &str) -> bool {
+        STATE.with(|s| s.borrow().pages.contains_key(pane))
+    }
+
     fn text(o: *mut AnyObject) -> Option<String> {
         if o.is_null() {
             return None;
@@ -205,6 +209,9 @@ mod platform {
         Err("web pages over panes are macOS only for now".into())
     }
     pub fn close(_: &str) -> bool {
+        false
+    }
+    pub fn has(_: &str) -> bool {
         false
     }
     pub fn status() -> serde_json::Value {

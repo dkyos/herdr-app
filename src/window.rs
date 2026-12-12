@@ -5393,7 +5393,7 @@ impl AppWindow {
         let bounds_map = self.bounds.clone();
         let id = n.id.clone();
         crate::webview::drawn(&n.id);
-        el = el.child(canvas(move |b, window, _| { crate::webview::place(window, &id, b); bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
+        el = el.child(canvas(move |b, _, _| { bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
         el = apply_look(el, n, focused.contains(&n.id));
         if let Some(cover) = scope.active()
             && corners::conflicting_look(n)
@@ -5405,7 +5405,14 @@ impl AppWindow {
         }
         let el = match &n.kind {
             Kind::Block { content } => {
-                let inner = self.render_block(n, content, focused, scope, rendered_dividers, cx);
+                let mut inner = self.render_block(n, content, focused, scope, rendered_dividers, cx);
+                // A web page covers the pane's body, below its header and inside its frame.
+                if crate::webview::has(&n.id) {
+                    let id = n.id.clone();
+                    inner = div().relative().size_full().flex().child(inner)
+                        .child(canvas(move |b, window, _| crate::webview::place(window, &id, b), |_, _, _, _| {}).absolute().size_full())
+                        .into_any_element();
+                }
                 if n.is_pane() {
                     match frame {
                         Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope, cx)),
