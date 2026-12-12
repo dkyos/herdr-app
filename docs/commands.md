@@ -681,6 +681,23 @@ Put the window on the left or right half of its screen (side: left, the default,
 | `side` | no |
 | `zoom` | no |
 
+## `browser.open`
+
+Prototype (macOS): show a web page over a pane (default: the focused one), or load the URL in the page already there. The page hides while a menu, popup or dialog is open.
+
+| Argument | Required |
+|---|---|
+| `url` | yes |
+| `pane` | no |
+
+## `browser.close`
+
+Prototype (macOS): take the web page off a pane (default: the focused one).
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
 ## `window.untile`
 
 Put a tiled window back where it was before window.tile (macOS).

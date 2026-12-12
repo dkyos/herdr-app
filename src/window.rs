@@ -4363,6 +4363,21 @@ impl AppWindow {
                 }
                 cx.notify();
             }
+            "browser.open" => {
+                let url = Self::arg(a, "url").unwrap_or_default().to_owned();
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else {
+                    return self.fail("browser.open: no pane");
+                };
+                if let Err(e) = crate::webview::open(window, &pane, &url) {
+                    return self.fail(format!("browser.open: {e}"));
+                }
+                cx.notify();
+            }
+            "browser.close" => {
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return };
+                crate::webview::close(&pane);
+                cx.notify();
+            }
             "window.untile" => {
                 titlebar::tile::untile(window);
                 // Only if it is still the one zoomed: the person may have changed it since.
@@ -5364,7 +5379,8 @@ impl AppWindow {
         let mut el = div().relative().overflow_hidden().size_full().flex();
         let bounds_map = self.bounds.clone();
         let id = n.id.clone();
-        el = el.child(canvas(move |b, _, _| { bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
+        crate::webview::drawn(&n.id);
+        el = el.child(canvas(move |b, window, _| { crate::webview::place(window, &id, b); bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
         el = apply_look(el, n, focused.contains(&n.id));
         if let Some(cover) = scope.active()
             && corners::conflicting_look(n)
@@ -6557,7 +6573,9 @@ impl Render for AppWindow {
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
+        crate::webview::begin_frame();
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
+        crate::webview::end_frame(!self.overlays.is_empty());
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
