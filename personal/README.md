@@ -41,7 +41,8 @@ The globe button left of the language flag (or the palette's "Open a page in Chr
 beside Herdr") asks for an address, puts Herdr on the left half of its screen and opens a
 new Chrome window on the right. Web links clicked in a terminal do the same, unless
 "Terminal links open here too" is off in that dialog. Close that Chrome window and Herdr
-takes the whole screen back (a watcher checks every 1.5 s). While Chrome is beside Herdr
+takes the whole screen back (a watcher checks every 1.5 s). A split tab shows only the
+pane you were in while Chrome is beside it, and its split comes back with the screen. While Chrome is beside Herdr
 the button is lit; it then offers to bring Chrome forward or close it.
 
 macOS asks once whether Herdr may control Google Chrome. If it was refused, allow it in

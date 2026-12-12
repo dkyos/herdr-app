@@ -116,7 +116,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("window.close", &[], "Close the window (on Linux, quits)."),
     cmd("window.minimize", &[], "Minimize the window."),
     cmd("window.maximize", &[], "Maximize the window, or back."),
-    cmd("window.tile", &[opt("side")], "Put the window on the left or right half of its screen (side: left, the default, or right), remembering where it was (macOS)."),
+    cmd("window.tile", &[opt("side"), opt("zoom")], "Put the window on the left or right half of its screen (side: left, the default, or right), remembering where it was (macOS). A split tab shows its focused pane alone until window.untile, unless zoom is false."),
     cmd("window.untile", &[], "Put a tiled window back where it was before window.tile (macOS)."),
 ];
 

@@ -674,11 +674,12 @@ No arguments.
 
 ## `window.tile`
 
-Put the window on the left or right half of its screen (side: left, the default, or right), remembering where it was (macOS).
+Put the window on the left or right half of its screen (side: left, the default, or right), remembering where it was (macOS). A split tab shows its focused pane alone until window.untile, unless zoom is false.
 
 | Argument | Required |
 |---|---|
 | `side` | no |
+| `zoom` | no |
 
 ## `window.untile`
 

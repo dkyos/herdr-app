@@ -537,6 +537,9 @@ pub struct AppWindow {
     toast_scroll: ScrollHandle,
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
+    /// The pane window.tile showed alone (its split is too narrow on half a screen), to
+    /// show its neighbours again on window.untile.
+    tile_zoom: Option<String>,
     failed_link_enrollments: HashSet<String>,
     link_errors: BTreeMap<String, String>,
     link_tasks: HashMap<String, Task<()>>,
@@ -680,6 +683,7 @@ impl AppWindow {
             toast_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
+            tile_zoom: None,
             failed_link_enrollments: HashSet::new(),
             link_errors: BTreeMap::new(),
             link_tasks: HashMap::new(),
@@ -4347,10 +4351,26 @@ impl AppWindow {
                 if !titlebar::tile::tile(window, side) {
                     return self.fail("window.tile: this platform can't place the window");
                 }
+                // A split tab gets cramped on half a screen: show the focused pane alone
+                // until untiled (zoom false keeps the split).
+                if a.get("zoom").and_then(Value::as_bool) != Some(false)
+                    && self.tile_zoom.is_none()
+                    && let Some(pane) = self.model.focused_pane()
+                    && self.model.tab_of(&pane).is_some_and(|t| t.zoomed.is_none())
+                    && self.model.toggle_zoom(&pane)
+                {
+                    self.tile_zoom = Some(pane);
+                }
                 cx.notify();
             }
             "window.untile" => {
                 titlebar::tile::untile(window);
+                // Only if it is still the one zoomed: the person may have changed it since.
+                if let Some(pane) = self.tile_zoom.take()
+                    && self.model.tab_of(&pane).is_some_and(|t| t.zoomed.as_deref() == Some(pane.as_str()))
+                {
+                    self.model.toggle_zoom(&pane);
+                }
                 cx.notify();
             }
             // Hiding apps is macOS's (bound natively there).
