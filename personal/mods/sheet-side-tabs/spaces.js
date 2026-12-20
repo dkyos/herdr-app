@@ -8,6 +8,20 @@ import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, tr, watchFolder, window, checking, layoutOptions } from "herdr";
 import { changeFolder, fileSpace, folderData, foldersOf, newSpaceIn, settlePending } from "./folders.js";
 
+// Same rule as the tab bar (sheet-tabs): a tab Herdr named (unnamed, or after its
+// program) follows its agent's live title, so Claude Code's /rename shows here too;
+// a name the person gave stays. A mod's tab is named in English when it opens: shown translated.
+const cleanTitle = s => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+function tabLabel(tab, lead) {
+  const prog = lead?.program?.name;
+  const base = tab.named ? (lead?.mod ? tr(tab.name) : tab.name) : prog ?? tr("Terminal");
+  if (!lead?.program?.agent) return base;
+  const live = cleanTitle(lead.title);
+  const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
+  return (tab.name === prog || !tab.named) && telling ? live : base;
+}
+
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
 export function place(s, ps) {
@@ -749,8 +763,7 @@ export class SpaceList {
     return tabs.map(c => {
       const lead = ps.find(p => p.tab === c.id && p.program?.agent) ?? ps.find(p => p.tab === c.id);
       const program = lead?.program;
-      // A mod's tab is named in English when it opens: shown translated.
-      const name = c.named ? (lead?.mod ? tr(c.name) : c.name) : program?.name ?? tr("Terminal");
+      const name = tabLabel(c, lead);
       const on = w.active && c.active;
       const ink = on ? t.foreground : t.dim;
       return h_flex()
