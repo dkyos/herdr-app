@@ -200,7 +200,12 @@ print("Status line now saves the reading" + (" and then runs: " + cmd if cmd els
 PY
 
 if command -v herdr-app >/dev/null 2>&1; then
-  herdr-app do layout.switch '{"name":"main-tabs"}' >/dev/null 2>&1 && echo "Switched Herdr to the main-tabs layout" ||
+  # Switching to the layout already shown changes nothing: step away first so the new
+  # copy of main-tabs.json is read.
+  if herdr-app status 2>/dev/null | grep -q '"layout": "main-tabs"'; then
+    herdr-app do layout.switch '{"name":"main"}' >/dev/null 2>&1 || true
+  fi
+  herdr-app do layout.switch '{"name":"main-tabs"}' >/dev/null 2>&1 && echo "Switched Herdr to the main-tabs layout (reloaded)" ||
     echo "Open Herdr and press ctrl-shift-l to pick the main-tabs layout"
 fi
 echo "Send Claude Code a message (a subscription login); the sidebar shows the limits after its reply."
