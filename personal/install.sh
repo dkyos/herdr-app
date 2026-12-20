@@ -31,7 +31,7 @@ put() { # put <file> <dir>
   cp "$1" "$last"
 }
 mkdir -p "$app/mods"
-for m in sheet-side-tabs claude-sessions better-search side-browser browser; do
+for m in sheet-side-tabs sheet-pane-prompt claude-sessions better-search side-browser browser; do
   mkdir -p "$app/mods/$m"
   # mod.json first: a mod that shows up before its manifest is opened as a layout block,
   # not as the popup its manifest describes.
@@ -92,7 +92,8 @@ cp "$here/claude/usage-save.sh" "$claude/herdr-usage-save.sh"
 chmod +x "$claude/herdr-usage-statusline.sh"
 
 # The hook that remembers which Claude chat runs in which Herdr terminal, so the sidebar can
-# resume them after a restart. Added to the SessionStart and SessionEnd hooks once, next to
+# resume them after a restart, and each terminal's latest prompt for the agent rows and pane
+# headers. Added to the SessionStart, SessionEnd and UserPromptSubmit hooks once, next to
 # any already there; settings.json is backed up first and replaced in one step.
 cp "$here/claude/resume-hook.py" "$claude/herdr-resume-hook.py"
 /usr/bin/python3 -I - "$claude/settings.json" <<'PY'
@@ -110,7 +111,7 @@ if not isinstance(hooks, dict):
     print("Left settings.json alone: its hooks aren't an object")
     sys.exit(0)
 changed = False
-for event in ("SessionStart", "SessionEnd"):
+for event in ("SessionStart", "SessionEnd", "UserPromptSubmit"):
     groups = hooks.get(event) or []
     if not isinstance(groups, list):
         print("Left settings.json alone: hooks." + event + " isn't a list")

@@ -7,6 +7,7 @@ import { FolderEditor } from "./folders.js";
 import { SpaceList } from "./spaces.js";
 import { UsageMeter } from "./usage.js";
 import { ClaudeResume } from "./resume.js";
+import { ClaudePrompts } from "./prompts.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
@@ -23,6 +24,7 @@ export default class SheetSide extends View {
       this.agents = new AgentList(cx, persist);
       this.usage = new UsageMeter(cx, persist);
       this.resume = new ClaudeResume(cx, persist);
+      this.prompts = new ClaudePrompts(cx, persist);
     }
   }
 
