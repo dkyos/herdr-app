@@ -3,8 +3,9 @@
 # reading for the sidebar. Safe to run again: it updates the copies and leaves a status
 # line that's already set up alone.
 #
-# --mods-only updates just the mods and their words, as scripts/install-macos does after
-# installing the app: the layout copy, the status line and the current layout stay as they are.
+# scripts/install-macos runs it after installing the app. --mods-only updates just the mods,
+# their words and the Claude scripts: the layout copy, the status line and the current layout
+# stay as they are.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 app="$HOME/.config/herdr-app"
@@ -147,7 +148,9 @@ if [ -n "$mods_only" ]; then
   exit 0
 fi
 mkdir -p "$app/layouts"
-cp "$here/layouts/main-tabs.json" "$app/layouts/"
+kept=
+put "$here/layouts/main-tabs.json" "$app/layouts"
+if [ -n "$kept" ]; then echo "Kept the layout edited in place in $backup"; fi
 echo "Copied the layout and mods to $app"
 
 # The Claude usage reading: Claude Code gives rate_limits only to its status line. The

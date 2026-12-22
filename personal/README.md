@@ -23,7 +23,7 @@ Not part of the app build. These are copied into the Herdr app home by hand.
 sh personal/install.sh
 ```
 
-It copies the layout and the mods into `~/.config/herdr-app`, switches Herdr to `main-tabs`, and sets up the Claude usage reading (below). Run it again after pulling to update the copies. Once the mods are installed, `just install` (`scripts/install-macos`) also refreshes them and their words with `sh personal/install.sh --mods-only`, which leaves the layout copy and the status line alone. A copy you changed in place and haven't copied back here is kept in `~/.config/herdr-app/backup/<time>/` before it is replaced (`~/.config/herdr-app/.installed/` remembers what was installed, so an out-of-date copy is simply replaced). The usage scripts below are refreshed too.
+It copies the layout and the mods into `~/.config/herdr-app`, switches Herdr to `main-tabs`, and sets up the Claude usage reading (below). Run it again after pulling to update the copies. `just install` (`scripts/install-macos`) runs it too, after installing the app, so every Mac gets the same layout, mods and hooks (`sh personal/install.sh --mods-only` refreshes just the mods, their words and the Claude scripts, leaving the layout copy and the status line alone). A copy you changed in place, the layout included, and haven't copied back here is kept in `~/.config/herdr-app/backup/<time>/` before it is replaced (`~/.config/herdr-app/.installed/` remembers what was installed, so an out-of-date copy is simply replaced). The usage scripts below are refreshed too.
 
 `ctrl-shift-l` switches between layouts. After editing the copy in `~/.config/herdr-app`, copy it back here and commit.
 
