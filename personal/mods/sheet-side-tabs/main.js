@@ -8,6 +8,7 @@ import { SpaceList } from "./spaces.js";
 import { UsageMeter } from "./usage.js";
 import { ClaudeResume } from "./resume.js";
 import { ClaudePrompts } from "./prompts.js";
+import { vaultRow } from "./vault.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
@@ -123,6 +124,7 @@ export default class SheetSide extends View {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
+      .child(vaultRow(t, narrow, (...args) => this.button(...args)))
       .child(this.heading(t, narrow ? "" : tr("Spaces")).mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
         .when(!narrow, el => el.child(h_flex().flex_none().items_center()

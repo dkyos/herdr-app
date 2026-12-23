@@ -1,0 +1,208 @@
+// The vault's index: every file, each note's links (resolved the way Obsidian resolves them) and
+// so each note's backlinks. One scan with `find` and `grep`, then kept up to date from the
+// watch: a changed note is read again, a removed one dropped.
+import { exec, readTextFile } from "herdr";
+import * as fs from "fs/promises";
+import { linksIn, aliases, splitLink } from "./parse.js";
+
+// Folders the vault keeps for itself, and ones nobody writes notes in.
+const SKIP = new Set([".obsidian", ".trash", ".git", "node_modules", ".DS_Store"]);
+export const hidden = rel => rel.split("/").some(part => part.startsWith(".") || SKIP.has(part));
+export const isNote = rel => /\.md$/i.test(rel);
+export const noteName = rel => rel.split("/").pop().replace(/\.md$/i, "");
+const dirOf = rel => rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+const key = s => s.normalize("NFC").toLowerCase();
+
+// "a/b/../c.md" → "a/c.md"; null when it leaves the vault.
+function normalize(path) {
+  const out = [];
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") { if (!out.length) return null; out.pop(); } else out.push(part);
+  }
+  return out.join("/");
+}
+
+export class Vault {
+  constructor(root) {
+    this.root = root.replace(/\/+$/, "");
+    this.files = new Set();   // every file, vault-relative
+    this.out = new Map();     // note → its links [{target, heading, alias, embed, line, relative}]
+    this.alias = new Map();   // key(alias) → [note]
+    this.byName = new Map();  // key(basename without .md for notes, with extension otherwise) → [file]
+    this.inbound = null;      // note → [{source, line}], built when first asked
+    this.version = 0;
+    this.ready = false;
+    this.error = null;
+  }
+
+  abs(rel) { return `${this.root}/${rel}`; }
+  rel(abs) { return abs.startsWith(this.root + "/") ? abs.slice(this.root.length + 1) : null; }
+  notes() { return [...this.files].filter(isNote); }
+
+  async scan() {
+    try {
+      this.stage = "find";
+      const found = await exec("/usr/bin/find", [".", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune", "-o", "-type", "f", "-print0"], { cwd: this.root, timeout: 60000 });
+      if (found.code !== 0 && !found.stdout) throw new Error(found.stderr.trim() || `find failed (${found.code})`);
+      this.files = new Set(found.stdout.split("\0").filter(Boolean).map(p => p.replace(/^\.\//, "").normalize("NFC")));
+      this.byName = new Map();
+      for (const f of this.files) this.name(f, true);
+      this.stage = "links";
+      await this.scanLinks();
+      this.inbound = null;
+      this.error = null;
+    } catch (e) {
+      this.error = `${this.stage}: ${e?.stack ?? e}`;
+    }
+    this.ready = true;
+    this.version++;
+  }
+
+  // Links and aliases of every note in one grep each (inline code and fences aren't skipped
+  // here; a note read again on change is parsed fully).
+  async scanLinks() {
+    // BSD grep's --exclude-dir=.* also drops a "." start, so name the top-level entries instead.
+    this.stage = "readdir";
+    const top = (await fs.readdir(this.root).catch(() => [])).filter(n => !n.startsWith(".") && !SKIP.has(n));
+    if (!top.length) { this.out = new Map(); this.alias = new Map(); return; }
+    const grep = (flags, pattern) => exec("/usr/bin/grep", [flags, "--null", "--include=*.md", "--exclude-dir=.*", "--exclude-dir=node_modules", pattern, "--", ...top], { cwd: this.root, timeout: 60000 });
+    this.stage = `grep (${top.length})`;
+    const [links, front] = await Promise.all([
+      grep("-rnoE", "!?\\[\\[[^]]+\\]\\]|!?\\[[^]]*\\]\\([^) ]+\\)"),
+      grep("-rlE", "^(aliases|alias):"),
+    ]);
+    this.out = new Map();
+    for (const rec of links.stdout.split("\n")) {
+      const nul = rec.indexOf("\0");
+      if (nul < 0) continue;
+      const file = rec.slice(0, nul).replace(/^\.\//, "").normalize("NFC");
+      const rest = rec.slice(nul + 1), colon = rest.indexOf(":");
+      const line = Number(rest.slice(0, colon)), match = rest.slice(colon + 1);
+      const found = linksIn(match).map(l => ({ ...l, line }));
+      if (!found.length) continue;
+      if (!this.out.has(file)) this.out.set(file, []);
+      this.out.get(file).push(...found);
+    }
+    this.stage = "aliases";
+    this.alias = new Map();
+    const withAliases = front.stdout.split("\0").filter(Boolean).map(p => p.replace(/^\.\//, "").normalize("NFC"));
+    await Promise.all(withAliases.map(async rel => {
+      const text = await readTextFile(this.abs(rel)).catch(() => null);
+      if (text) this.setAliases(rel, aliases(text));
+    }));
+  }
+
+  // Notes with `q` in their text: [{rel, lines: [{n, text}]}], three lines a note at most.
+  async search(q) {
+    const top = (await fs.readdir(this.root).catch(() => [])).filter(n => !n.startsWith(".") && !SKIP.has(n));
+    if (!top.length) return [];
+    const { stdout } = await exec("/usr/bin/grep", ["-rniF", "-m", "3", "--null", "--include=*.md", "--exclude-dir=.*", "--exclude-dir=node_modules", "-e", q, "--", ...top], { cwd: this.root, timeout: 30000 });
+    const found = new Map();
+    for (const rec of stdout.split("\n")) {
+      const nul = rec.indexOf("\0");
+      if (nul < 0) continue;
+      const rel = rec.slice(0, nul).normalize("NFC"), rest = rec.slice(nul + 1), colon = rest.indexOf(":");
+      if (!found.has(rel)) { if (found.size >= 100) break; found.set(rel, []); }
+      const text = rest.slice(colon + 1).trim(), at = text.toLowerCase().indexOf(q.toLowerCase());
+      found.get(rel).push({ n: Number(rest.slice(0, colon)), text: (at > 40 ? "…" + text.slice(at - 30) : text).slice(0, 160) });
+    }
+    return [...found].map(([rel, lines]) => ({ rel, lines }));
+  }
+
+  name(rel, add) {
+    const k = key(isNote(rel) ? noteName(rel) : rel.split("/").pop());
+    const list = this.byName.get(k) ?? [];
+    const next = add ? (list.includes(rel) ? list : [...list, rel]) : list.filter(f => f !== rel);
+    if (next.length) this.byName.set(k, next); else this.byName.delete(k);
+  }
+
+  setAliases(rel, list) {
+    for (const [k, notes] of this.alias) {
+      const left = notes.filter(n => n !== rel);
+      if (left.length) this.alias.set(k, left); else this.alias.delete(k);
+    }
+    for (const a of list) this.alias.set(key(a), [...(this.alias.get(key(a)) ?? []), rel]);
+  }
+
+  // Changed paths from the watch (absolute). Returns whether anything in the index moved.
+  async update(paths, readNote) {
+    let changed = false;
+    for (const abs of paths) {
+      if (abs === this.root || abs === this.root + "/") { await this.scan(); return true; }
+      const rel = this.rel(abs)?.normalize("NFC");
+      if (!rel || hidden(rel)) continue;
+      const text = isNote(rel) ? await readNote(abs) : null;
+      const exists = text !== null || (!isNote(rel) && (await exec("/bin/test", ["-f", abs]).catch(() => ({ code: 1 }))).code === 0);
+      if (!exists) {
+        // A folder that went away takes its files with it.
+        const gone = [...this.files].filter(f => f === rel || f.startsWith(rel + "/"));
+        if (!gone.length) continue;
+        for (const f of gone) { this.files.delete(f); this.out.delete(f); this.name(f, false); this.setAliases(f, []); }
+        changed = true;
+        continue;
+      }
+      if (!this.files.has(rel)) { this.files.add(rel); this.name(rel, true); changed = true; }
+      if (text !== null) {
+        const links = linksIn(text);
+        if (JSON.stringify(links) !== JSON.stringify(this.out.get(rel) ?? [])) {
+          if (links.length) this.out.set(rel, links); else this.out.delete(rel);
+          changed = true;
+        }
+        this.setAliases(rel, aliases(text));
+      }
+    }
+    if (changed) { this.inbound = null; this.version++; }
+    return changed;
+  }
+
+  // Where a link from `from` goes: a vault-relative file, or null when nothing matches.
+  resolve(link, from) {
+    const target = (link.target ?? "").replace(/\\$/, "").trim();
+    if (!target) return from ?? null; // [[#Heading]]: this note.
+    if (link.relative) {
+      const near = normalize(`${dirOf(from ?? "")}/${target}`);
+      for (const c of [near, near && !/\.[a-z0-9]+$/i.test(near) ? `${near}.md` : null]) if (c && this.files.has(c)) return c;
+    }
+    const path = normalize(target.replace(/^\//, ""));
+    if (!path) return null;
+    const hasExt = /\.[a-z0-9]{1,8}$/i.test(path) && !/\.md$/i.test(path);
+    if (path.includes("/")) {
+      const want = key(hasExt ? path : path.replace(/\.md$/i, "") + ".md");
+      const hits = [...this.files].filter(f => key(f) === want || key(f).endsWith("/" + want));
+      return pick(hits, from);
+    }
+    const k = key(hasExt ? path : path.replace(/\.md$/i, ""));
+    const hits = (this.byName.get(k) ?? []).filter(f => hasExt ? !isNote(f) : isNote(f));
+    return pick(hits.length ? hits : this.alias.get(k) ?? [], from);
+  }
+
+  // The notes that link to `rel`: [{source, line}], one entry per link.
+  backlinks(rel) {
+    if (!this.inbound) {
+      this.inbound = new Map();
+      for (const [source, links] of this.out) {
+        for (const l of links) {
+          const to = this.resolve(l, source);
+          if (!to || to === source) continue;
+          if (!this.inbound.has(to)) this.inbound.set(to, []);
+          this.inbound.get(to).push({ source, line: l.line });
+        }
+      }
+    }
+    return this.inbound.get(rel) ?? [];
+  }
+
+  // A raw wikilink ("Note#Heading|Alias") from the reading view.
+  resolveRaw(raw, from) {
+    const link = splitLink(raw);
+    return { link, to: this.resolve(link, from) };
+  }
+}
+
+// Obsidian's tie-break: the same folder as the linking note, then the shortest path.
+function pick(hits, from) {
+  if (hits.length <= 1) return hits[0] ?? null;
+  const here = dirOf(from ?? "");
+  return [...hits].sort((a, b) => (dirOf(b) === here) - (dirOf(a) === here) || a.split("/").length - b.split("/").length || a.length - b.length)[0];
+}

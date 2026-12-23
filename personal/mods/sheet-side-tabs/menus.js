@@ -3,6 +3,7 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, tr, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 import { changeFolder, deleteFolder, fileSpace, folderData, foldersOf, newSpaceIn } from "./folders.js";
+import { vaultItems } from "./vault.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -62,7 +63,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
-    if (options.menu === "folder") return;
+    if (options.menu === "folder" || options.menu === "vault") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -193,7 +194,7 @@ export class SidebarMenu {
   render(t) {
     const kind = this.options.menu;
     if (kind === "folder") this.folderOf = foldersOf(spaces(), s => place(s, panes()));
-    const menu = kind === "space" ? this.spaceItems() : kind === "folder" ? this.folderItems() : this.machines();
+    const menu = kind === "space" ? this.spaceItems() : kind === "folder" ? this.folderItems() : kind === "vault" ? vaultItems() : this.machines();
     const selected = kind === "folder" ? folderData().list.find(f => f.id === this.options.folder)?.color
       : shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)

@@ -32,7 +32,7 @@ put() { # put <file> <dir>
   cp "$1" "$last"
 }
 mkdir -p "$app/mods"
-for m in sheet-side-tabs sheet-pane-prompt claude-sessions better-search side-browser browser; do
+for m in sheet-side-tabs sheet-pane-prompt claude-sessions better-search side-browser browser vault; do
   mkdir -p "$app/mods/$m"
   # mod.json first: a mod that shows up before its manifest is opened as a layout block,
   # not as the popup its manifest describes.
