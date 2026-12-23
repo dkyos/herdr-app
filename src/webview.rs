@@ -2,7 +2,7 @@
 //! own view and placed each frame where its pane is drawn, the way cmux's browser panes
 //! work. GPUI can't draw native views, so the page sits above everything else: it is
 //! hidden while an overlay (a menu, popup or dialog) is open, and while its pane isn't
-//! drawn (another tab, space or a zoomed neighbour).
+//! drawn (another tab, space or a zoomed neighbour). It ends above a toast.
 //!
 //! `browser.open {url, pane?}` puts a page over a pane (default: the focused one), or
 //! loads the URL in the one already there; `browser.close {pane?}` takes it away.
@@ -26,6 +26,7 @@ mod platform {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
+    use std::time::{Duration, Instant};
 
     #[link(name = "WebKit", kind = "framework")]
     unsafe extern "C" {}
@@ -40,8 +41,10 @@ mod platform {
         copy: Option<u64>,
         /// The mod wants its page out of sight.
         hidden: bool,
-        /// It gets the keyboard when it next shows.
+        /// It gets the keyboard when it next shows, if its pane is still the focused one.
         focus: bool,
+        /// When a click took the keyboard from it: maybe the click that covers it.
+        let_go: Option<Instant>,
         /// The last state published to the mod, to publish only changes.
         published: Option<serde_json::Value>,
     }
@@ -52,6 +55,11 @@ mod platform {
         /// Panes drawn this frame.
         drawn: HashSet<String>,
         covered: bool,
+        /// The tops of the toasts laid out in the last frame, and in this one.
+        toasts: [Option<f64>; 2],
+        toast_count: usize,
+        /// Panes whose page may not take the keyboard: another pane is the focused one.
+        elsewhere: HashSet<String>,
     }
 
     thread_local! {
@@ -119,6 +127,35 @@ mod platform {
         unsafe { let _: *mut AnyObject = msg_send![view, reload]; }
     }
 
+    /// What a block looks like in memory, up to the function it calls.
+    #[repr(C)]
+    struct Decision {
+        isa: *const std::ffi::c_void,
+        flags: i32,
+        reserved: i32,
+        invoke: extern "C" fn(*const std::ffi::c_void, isize),
+    }
+
+    /// A mod's page stays the file that was opened: a link dropped on it would put a site there.
+    extern "C" fn decide(_: &AnyObject, _: Sel, view: *mut AnyObject, action: *mut AnyObject, handler: NoBlock) {
+        let own = STATE.with(|s| s.borrow().pages.values().find(|p| p.view == view).map(|p| p.url.clone()));
+        let allowed = unsafe {
+            let request: *mut AnyObject = msg_send![action, request];
+            let url: *mut AnyObject = if request.is_null() { std::ptr::null_mut() } else { msg_send![request, URL] };
+            if url.is_null() {
+                false
+            } else {
+                let file: Bool = msg_send![url, isFileURL];
+                let path: *mut AnyObject = msg_send![url, path];
+                // Not listed yet while it is being opened.
+                file.as_bool() && own.is_none_or(|own| text(path).is_some_and(|path| path == own))
+            }
+        };
+        if !handler.0.is_null() {
+            unsafe { ((*(handler.0 as *const Decision)).invoke)(handler.0, isize::from(allowed)) };
+        }
+    }
+
     unsafe fn shows_file(view: *mut AnyObject) -> bool {
         unsafe {
             let url: *mut AnyObject = msg_send![view, URL];
@@ -143,18 +180,18 @@ mod platform {
         let listener: *mut AnyObject = unsafe {
             builder.add_method(sel!(userContentController:didReceiveScriptMessage:), received as extern "C" fn(_, _, _, _));
             builder.add_method(sel!(webViewWebContentProcessDidTerminate:), died as extern "C" fn(_, _, _));
+            builder.add_method(sel!(webView:decidePolicyForNavigationAction:decisionHandler:), decide as extern "C" fn(_, _, _, _, _));
             msg_send![builder.register(), new]
         };
         LISTENER.set(listener);
         Ok(listener)
     }
 
-    /// Shows a mod's own page (an HTML file) over its pane, or keeps the one there.
+    /// Shows a mod's own page (an HTML file) over its pane. One already there is made again: a mod
+    /// that was reloaded knows nothing of what its old page holds.
     pub fn open_page(window: &Window, pane: &str, copy: u64, file: &std::path::Path, inset: Insets, zoom: f64) -> Result<(), String> {
         let path = file.to_str().ok_or("the page's path isn't text")?;
-        if STATE.with(|s| s.borrow().pages.get(pane).is_some_and(|p| p.copy == Some(copy) && p.url == path)) {
-            return place_page(pane, copy, inset, zoom, false);
-        }
+        let typing = STATE.with(|s| s.borrow().pages.get(pane).map(|p| (p.view, p.focus))).is_some_and(|(view, focus)| focus || has_keyboard(view));
         close(pane);
         let parent = content_view(window).ok_or("no window view")?;
         let listener = listener()?;
@@ -181,7 +218,7 @@ mod platform {
             let _: *mut AnyObject = msg_send![view, loadFileURL: url, allowingReadAccessToURL: url];
             view
         };
-        STATE.with(|s| s.borrow_mut().pages.insert(pane.to_owned(), Page { view, url: path.to_owned(), inset, copy: Some(copy), hidden: false, focus: false, published: None }));
+        STATE.with(|s| s.borrow_mut().pages.insert(pane.to_owned(), Page { view, url: path.to_owned(), inset, copy: Some(copy), hidden: false, focus: typing, let_go: None, published: None }));
         Ok(())
     }
 
@@ -292,7 +329,7 @@ mod platform {
             }
             return Err(e);
         }
-        STATE.with(|s| s.borrow_mut().pages.insert(pane.to_owned(), Page { view, url: url.to_owned(), inset, copy: None, hidden: false, focus: false, published: None }));
+        STATE.with(|s| s.borrow_mut().pages.insert(pane.to_owned(), Page { view, url: url.to_owned(), inset, copy: None, hidden: false, focus: false, let_go: None, published: None }));
         Ok(())
     }
 
@@ -335,9 +372,22 @@ mod platform {
         STATE.with(|s| s.borrow().pages.iter().find(|(_, p)| has_keyboard(p.view)).map(|(k, _)| k.clone()))
     }
 
-    /// Takes the keyboard back from a page that has it.
+    /// Takes the keyboard back from a page that has it, or was about to get it.
     pub fn release() {
-        let view = STATE.with(|s| s.borrow().pages.values().find(|p| has_keyboard(p.view)).map(|p| p.view));
+        let view = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            let covered = s.covered;
+            let mut view = None;
+            for p in s.pages.values_mut() {
+                // A click in a dialog over the page doesn't end the typing there.
+                p.focus &= covered;
+                if has_keyboard(p.view) {
+                    p.let_go = Some(Instant::now());
+                    view = Some(p.view);
+                }
+            }
+            view
+        });
         if let Some(view) = view {
             give_back(view);
         }
@@ -477,9 +527,31 @@ mod platform {
         })
     }
 
-    /// Before the window's tree is built: nothing drawn yet.
-    pub fn begin_frame() {
-        STATE.with(|s| s.borrow_mut().drawn.clear());
+    /// Before the window's tree is built: nothing drawn yet. `toasts`: how many show;
+    /// `elsewhere`: whether a pane's page may not take the keyboard now.
+    pub fn begin_frame(toasts: usize, elsewhere: impl Fn(&str) -> bool) {
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.drawn.clear();
+            s.toasts = [if toasts > 0 && toasts >= s.toast_count { s.toasts[1] } else { None }, None];
+            s.toast_count = toasts;
+            s.elsewhere = s.pages.keys().filter(|pane| elsewhere(pane)).cloned().collect();
+        });
+    }
+
+    /// A toast was laid out here. Pages are drawn above everything of the app's, so they end
+    /// above the toasts rather than hide them.
+    pub fn toast(window: &Window, b: Bounds<Pixels>) {
+        let top = b.origin.y.as_f32() as f64;
+        let cut = STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.toasts[1] = Some(s.toasts[1].map_or(top, |t| t.min(top)));
+            s.toasts[0].is_none_or(|t| t > top + 0.5)
+        });
+        // It is new, or the stack grew: the pages were placed without it.
+        if cut {
+            window.request_animation_frame();
+        }
     }
 
     /// The pane is in this frame's tree.
@@ -498,10 +570,17 @@ mod platform {
         STATE.with(|s| {
             let mut s = s.borrow_mut();
             s.covered = covered;
-            for (pane, page) in &s.pages {
-                if covered || page.hidden || !s.drawn.contains(pane) {
-                    let shown: Bool = unsafe { msg_send![page.view, isHidden] };
-                    if !shown.as_bool() && has_keyboard(page.view) {
+            let State { pages, drawn, .. } = &mut *s;
+            for (pane, page) in pages {
+                if covered || page.hidden || !drawn.contains(pane) {
+                    let hidden: Bool = unsafe { msg_send![page.view, isHidden] };
+                    let typing = !hidden.as_bool() && has_keyboard(page.view);
+                    // Taken by the app, not the mod: typing goes on there when it shows again.
+                    if !hidden.as_bool() && !page.hidden && (typing || page.let_go.is_some_and(|t| t.elapsed() < Duration::from_secs(1))) {
+                        page.focus = true;
+                    }
+                    page.let_go = None;
+                    if typing {
                         give_back(page.view);
                     }
                     unsafe { let _: () = msg_send![page.view, setHidden: Bool::YES]; }
@@ -512,9 +591,9 @@ mod platform {
 
     /// Where the pane was laid out this frame (window coordinates, top left).
     pub fn place(window: &Window, pane: &str, b: Bounds<Pixels>) {
-        let Some((view, [top, left, right, bottom])) = STATE.with(|s| {
+        let Some((view, [top, left, right, bottom], toasts)) = STATE.with(|s| {
             let s = s.borrow();
-            (!s.covered && s.drawn.contains(pane)).then(|| s.pages.get(pane).filter(|p| !p.hidden).map(|p| (p.view, p.inset))).flatten()
+            (!s.covered && s.drawn.contains(pane)).then(|| s.pages.get(pane).filter(|p| !p.hidden).map(|p| (p.view, p.inset, s.toasts[0]))).flatten()
         }) else {
             return;
         };
@@ -524,12 +603,16 @@ mod platform {
             let frame: NSRect = msg_send![parent, frame];
             // A gutter at the sides and bottom keeps the dividers' grab strips on the app's
             // view: a page there takes the mouse.
-            let (x, top, w, h) = (
+            let (x, top, w, mut h) = (
                 b.origin.x.as_f32() as f64 + left.max(GUTTER),
                 b.origin.y.as_f32() as f64 + top,
                 b.size.width.as_f32() as f64 - left.max(GUTTER) - right.max(GUTTER),
                 (b.size.height.as_f32() as f64 - top - bottom.max(GUTTER)).max(0.),
             );
+            // Toasts are 340 wide at the window's right.
+            if let Some(t) = toasts && x + w > frame.size.width - 400. {
+                h = h.min((t - 8. - top).max(0.));
+            }
             let y = if flipped.as_bool() { top } else { frame.size.height - top - h };
             let to = NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(0.), h.max(0.)));
             let now: NSRect = msg_send![view, frame];
@@ -537,7 +620,11 @@ mod platform {
                 let _: () = msg_send![view, setFrame: to];
             }
             let _: () = msg_send![view, setHidden: Bool::NO];
-            let focus = STATE.with(|s| s.borrow_mut().pages.get_mut(pane).is_some_and(|p| std::mem::take(&mut p.focus)));
+            let focus = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let elsewhere = s.elsewhere.contains(pane);
+                s.pages.get_mut(pane).is_some_and(|p| std::mem::take(&mut p.focus)) && !elsewhere
+            });
             if focus {
                 let window: *mut AnyObject = msg_send![view, window];
                 if !window.is_null() {
@@ -600,7 +687,8 @@ mod platform {
     pub fn status() -> serde_json::Value {
         serde_json::Value::Array(Vec::new())
     }
-    pub fn begin_frame() {}
+    pub fn begin_frame(_: usize, _: impl Fn(&str) -> bool) {}
+    pub fn toast(_: &Window, _: Bounds<Pixels>) {}
     pub fn drawn(_: &str) {}
     pub fn end_frame(_: bool) {}
     pub fn place(_: &Window, _: &str, _: Bounds<Pixels>) {}

@@ -4430,7 +4430,7 @@ impl AppWindow {
             }
             "page.open" | "page.place" | "page.send" | "page.focus" | "page.close" => {
                 // Only a mod's own run() carries its copy (mods.rs), so nothing else reaches its page.
-                let Some((pane, copy)) = a.get("copy").and_then(Value::as_u64)
+                let Some((pane, copy)) = a.get("copy").and_then(mods::page_copy)
                     .and_then(|id| self.copies.iter().find(|(_, c)| c.id == id).map(|(pane, _)| (pane.clone(), id)))
                 else {
                     // A copy closing as it is replaced: its page went with it.
@@ -4503,14 +4503,14 @@ impl AppWindow {
                 return;
             }
             "browser.zoom" => {
-                let Some(pane) = self.browser_pane(a) else { return self.fail("browser.zoom: no such pane") };
+                let Some(pane) = self.browser_pane(a).filter(|p| !crate::webview::is_mod_page(p)) else { return self.fail("browser.zoom: no such pane") };
                 match crate::webview::zoom(&pane, Self::arg(a, "action").unwrap_or_default()) {
                     Ok(z) => return self.answer(Ok(json!({ "zoom": z }))),
                     Err(e) => return self.fail(format!("browser.zoom: {e}")),
                 }
             }
             "browser.go" => {
-                let Some(pane) = self.browser_pane(a) else { return self.fail("browser.go: no such pane") };
+                let Some(pane) = self.browser_pane(a).filter(|p| !crate::webview::is_mod_page(p)) else { return self.fail("browser.go: no such pane") };
                 if let Err(e) = crate::webview::go(&pane, Self::arg(a, "action").unwrap_or_default()) {
                     return self.fail(format!("browser.go: {e}"));
                 }
@@ -4551,7 +4551,7 @@ impl AppWindow {
                 return self.answer(Ok(json!({ "pages": pages, "window": [size.width.as_f32(), size.height.as_f32()], "overlays": self.overlays.len() })));
             }
             "browser.close" => {
-                let Some(pane) = self.browser_pane(a) else { return };
+                let Some(pane) = self.browser_pane(a).filter(|p| !crate::webview::is_mod_page(p)) else { return };
                 crate::webview::close(&pane);
                 cx.notify();
             }
@@ -6001,7 +6001,8 @@ impl AppWindow {
                     cx.stop_propagation();
                 })))
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
-                .child(content);
+                .child(content)
+                .when(o.kind == OverlayKind::Toast, |d| d.child(canvas(|b, window, _| crate::webview::toast(window, b), |_, _, _, _| {}).absolute().inset_0()));
             match o.kind {
                 OverlayKind::Window => windows.push(self.render_window(o, body, viewport, cx)),
                 OverlayKind::Dialog => overlays.push(
@@ -6767,10 +6768,12 @@ impl Render for AppWindow {
             }
             self.web_focus = focus_now;
         }
-        crate::webview::begin_frame();
+        let focused_page = self.web_focus.clone();
+        let toasts = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).count();
+        crate::webview::begin_frame(toasts, |pane| self.model.tab_of(pane).is_some() && focused_page.as_deref() != Some(pane));
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         // A page under the pointer takes the mouse from a divider being dragged: none shows meanwhile.
-        crate::webview::end_frame(!self.overlays.is_empty() || self.drag.is_some());
+        crate::webview::end_frame(self.overlays.iter().any(|o| o.kind != OverlayKind::Toast) || self.drag.is_some());
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.

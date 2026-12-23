@@ -1045,6 +1045,21 @@ pub fn send_command_to(copy: u64, command: &str) -> bool {
     })
 }
 
+/// Proves that a `page.*` command came from a mod's own `run()`: scripts, keys and
+/// notifications reach the same handler, and a copy's number is easily guessed.
+fn page_token() -> &'static str {
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        (0..2).map(|_| format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())).collect()
+    })
+}
+
+/// The copy of the mod that a `page.*` command came from.
+pub fn page_copy(copy: &Value) -> Option<u64> {
+    copy.as_str()?.strip_prefix(page_token())?.strip_prefix(':')?.parse().ok()
+}
+
 /// A message from a mod's own page (webview.rs), to that copy even when it has just been
 /// hidden: the page may be handing over the last typing.
 pub fn send_page_message(copy: u64, message: &str) {
@@ -1554,7 +1569,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             // A mod's page is its own: the window finds the pane from the copy.
             if name.starts_with("page.") {
                 if !args.is_object() { args = json!({}); }
-                args["copy"] = json!(copy);
+                args["copy"] = json!(format!("{}:{copy}", page_token()));
             }
             if let Some(command) = crate::commands::find(&name) {
                 crate::commands::validate_args(command, &args).map_err(HostError::new)?;
@@ -1882,6 +1897,14 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_mods_own_run_carries_its_copy() {
+        assert_eq!(page_copy(&json!(format!("{}:7", page_token()))), Some(7));
+        for forged in [json!(7), json!("7"), json!(":7"), json!("0:7"), Value::Null] {
+            assert_eq!(page_copy(&forged), None);
+        }
+    }
 
     #[test]
     fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {
