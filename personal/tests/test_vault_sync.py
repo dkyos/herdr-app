@@ -2,10 +2,12 @@
 """Two made-up Macs and a local repository in place of GitHub: python3 personal/tests/test_vault_sync.py"""
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
+import unicodedata
 import unittest
 
 SYNC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../mods/vault/sync.py")
@@ -234,6 +236,192 @@ class SyncTest(unittest.TestCase):
         with open(path, "w") as f:
             json.dump(dict(old, tried=0), f)
         return old
+
+    def during(self, mac, when, action):
+        """Runs `action` (sh) once, just before the first git call that matches `when`."""
+        folder = os.path.join(self.base, "bin")
+        os.makedirs(folder, exist_ok=True)
+        once = os.path.join(folder, "once")
+        open(once, "w").close()
+        with open(folder + "/git", "w") as f:
+            f.write('#!/bin/sh\ncase "$*" in *"%s"*) if [ -e "%s" ]; then rm "%s"; %s; fi;; esac\nexec /usr/bin/git "$@"\n' % (when, once, once, action))
+        os.chmod(folder + "/git", 0o755)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = folder + ":" + old
+        try:
+            return mac.do("run")
+        finally:
+            os.environ["PATH"] = old
+            self.assertFalse(os.path.exists(once), "never matched " + when)
+
+    def everything(self, mac):
+        return "\n".join(mac.get(f) for f in mac.files())
+
+    def test_a_held_note_isnt_written_over(self):
+        self.pair(n="1\n")
+        self.b.put("acct.md", "password: hunter22 mine\n")
+        self.a.put("acct.md", "from a\n")
+        self.a.do("run")
+        s = self.ok(self.b.do("run"))
+        self.assertEqual(self.b.get("acct.md"), "from a\n")
+        self.assertEqual((s["copies"], s["held"]), ([s["copies"][0]], [s["copies"][0]]))
+        self.assertEqual(self.b.get(s["copies"][0]), "password: hunter22 mine\n")
+        self.ok(self.b.do("run"))
+        self.ok(self.a.do("run"))
+        self.assertNotIn("hunter22", self.everything(self.a))
+        self.b.do("resolve", "--file", s["copies"][0], "--keep", "copy")
+        self.assertEqual(self.b.get("acct.md"), "password: hunter22 mine\n")
+
+    def test_a_synced_note_with_a_token_doesnt_block(self):
+        self.pair(n="1\n", m="1\n", k="1\n")
+        self.b.put("n.md", "password: hunter22\n")
+        self.b.put("m.md", "password: hunter33\n")
+        self.ok(self.b.do("run"))
+        self.a.put("n.md", "2\n")
+        self.a.rm("m.md")
+        self.a.put("k.md", "2\n")
+        self.a.do("run")
+        self.ok(self.b.do("run"))
+        self.ok(self.b.do("run"))
+        self.assertEqual((self.b.get("n.md"), self.b.get("m.md"), self.b.get("k.md")), ("2\n", "password: hunter33\n", "2\n"))
+        self.assertIn("hunter22", self.everything(self.b))
+
+    def test_a_save_during_the_merge_stays(self):
+        self.pair(n="0\n", m="0\n")
+        for mac, text in ((self.a, "a\n"), (self.b, "b\n")):
+            mac.put("n.md", text)
+        self.a.put("m.md", "a\n")
+        self.a.do("run")
+        s = self.during(self.b, "merge-tree", "printf 'late\\n' > '%s/n.md'; printf 'late m\\n' > '%s/m.md'" % (self.b.vault, self.b.vault))
+        self.assertIn("late\n", self.everything(self.b))
+        self.assertIn("late m\n", self.everything(self.b))
+        for mac in (self.b, self.a, self.b):
+            self.ok(mac.do("run"))
+        self.assertEqual(self.a.files(), self.b.files())
+        for text in ("late\n", "late m\n", "a\n"):
+            self.assertIn(text, self.everything(self.a))
+        self.assertNotIn("<<<<", self.everything(self.a))
+
+    def test_writing_after_a_cut_off_merge_stays(self):
+        self.pair(n="0\n")
+        self.a.put("n.md", "a\n")
+        self.a.do("run")
+        self.b.put("n.md", "b\n")
+        for args in (("commit", "-qam", "x"), ("fetch", "-q"), ("merge", "origin/main")):
+            subprocess.call(["git", "-C", self.b.vault, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.b.put("n.md", "written since\n")
+        s = self.ok(self.b.do("run"))
+        self.assertEqual((self.b.get("n.md"), self.b.get(s["copies"][0])), ("written since\n", "a\n"))
+
+    def test_names_that_differ_in_case(self):
+        self.pair(n="1\n", Old="o\n")
+        self.a.put("Meeting.md", "from a\n")
+        self.b.put("meeting.md", "from b\n")
+        self.a.do("run")
+        s = self.ok(self.b.do("run"))
+        self.assertEqual((self.b.get("meeting.md"), self.b.get(s["copies"][0])), ("from b\n", "from a\n"))
+        self.ok(self.a.do("run"))
+        self.assertEqual((self.a.files(), self.everything(self.a)), (self.b.files(), self.everything(self.b)))
+        os.rename(self.a.vault + "/Old.md", self.a.vault + "/old.md")
+        self.ok(self.a.do("run"))
+        self.ok(self.b.do("run"))
+        self.assertIn("old.md", self.b.files())
+        self.assertNotIn("Old.md", self.b.files())
+        self.ok(self.b.do("run"))
+        self.ok(self.a.do("run"))
+        self.assertIn("old.md", self.a.files())
+
+    def test_very_long_names(self):
+        name = "가" * 80 + "x" * 150 + ".md"
+        self.pair(n="0\n")
+        for mac, text in ((self.a, "a\n"), (self.b, "b\n")):
+            mac.put(name, text)
+            mac.put("n.md", text)
+        self.a.do("run")
+        s = self.ok(self.b.do("run"))
+        self.assertEqual((self.b.get(name), self.b.get("n.md"), len(s["copies"])), ("b\n", "b\n", 2))
+        self.ok(self.b.do("resolve", "--file", next(c for c in s["copies"] if c.startswith("가")), "--keep", "copy"))
+        self.assertEqual(self.b.get(name), "a\n")
+
+    def pushed(self, text):
+        out = subprocess.run(["git", "-C", self.a.remote, "log", "--all", "-p", "--text"], stdout=subprocess.PIPE).stdout
+        return text.encode() in out
+
+    def test_a_token_saved_during_the_sync_stays_here(self):
+        self.pair(n="1\n", m="1\n")
+        s = self.during(self.a, "add -A", "printf 'password: hunter22\\n' > '%s/n.md'; printf 'password: hunter33\\n' > '%s/new.md'" % (self.a.vault, self.a.vault))
+        self.assertEqual(s["held"], ["n.md", "new.md"])
+        self.assertFalse(self.pushed("hunter22") or self.pushed("hunter33"))
+        self.assertEqual(self.a.get("n.md"), "password: hunter22\n")
+
+    def test_a_folder_that_became_a_repository(self):
+        self.a.put("proj/r.md", "1\n")
+        self.pair(n="1\n")
+        subprocess.check_call(["git", "init", "-q", self.a.vault + "/proj"])
+        self.a.put("proj/r.md", "password: hunter22\n")
+        self.ok(self.a.do("run"))
+        self.assertFalse(self.pushed("hunter22"))
+        self.b.put("proj/r.md", "2\n")
+        self.b.do("run")
+        self.ok(self.a.do("run"))
+        self.ok(self.a.do("run"))
+        self.ok(self.b.do("run"))
+        self.assertEqual((self.a.get("proj/r.md"), self.b.get("proj/r.md")), ("password: hunter22\n", "2\n"))
+
+    def test_decomposed_names_are_left_out_too(self):
+        nfd = lambda s: unicodedata.normalize("NFD", s)
+        with open(os.path.join(self.a.vault, nfd("큰파일.bin")), "wb") as f:
+            f.truncate(96 * 1024 * 1024)
+        os.makedirs(os.path.join(self.a.vault, nfd("저장소")))
+        subprocess.check_call(["git", "init", "-q", os.path.join(self.a.vault, nfd("저장소"))])
+        self.a.put(nfd("노트.md"), "1\n")
+        self.pair(n="1\n")
+        self.assertEqual([unicodedata.normalize("NFC", f) for f in self.b.files()], ["n.md", "노트.md"])
+
+    def test_old_locks_go(self):
+        self.pair(n="1\n")
+        for name in ("HEAD.lock", "refs/heads/main.lock", "index.lock"):
+            path = os.path.join(self.a.vault, ".git", name)
+            open(path, "w").close()
+            os.utime(path, (time.time() - 1000,) * 2)
+        self.a.put("n.md", "2\n")
+        self.ok(self.a.do("run"))
+
+    def test_a_renamed_note_with_a_token_doesnt_vanish_elsewhere(self):
+        self.pair(n="one\ntwo\nthree\n", k="1\n")
+        self.a.rm("n.md")
+        self.a.put("m.md", "one\ntwo\nthree\npassword: hunter22\n")
+        self.ok(self.a.do("run"))
+        self.ok(self.b.do("run"))
+        self.assertEqual(self.b.get("n.md"), "one\ntwo\nthree\n")
+        self.b.put("n.md", "one\ntwo\nthree\nfour\n")
+        self.b.do("run")
+        self.ok(self.a.do("run"))
+        self.assertIn("four", self.everything(self.a))
+
+    def test_a_note_deleted_elsewhere_goes_with_its_folder(self):
+        self.a.put("d/e/x.md", "1\n")
+        self.pair(n="1\n")
+        self.a.rm("d/e/x.md")
+        self.a.do("run")
+        self.ok(self.b.do("run"))
+        self.assertFalse(os.path.exists(self.b.vault + "/d"))
+
+    def test_large_uploads_go_in_parts(self):
+        for i in range(6):
+            with open(self.a.vault + "/%d.bin" % i, "wb") as f:
+                f.write(os.urandom(400))
+        with open(SYNC) as f:
+            source = f.read()
+        small = os.path.join(self.base, "sync.py")
+        with open(small, "w") as f:
+            f.write(re.sub(r"BATCH = [^#]*#", "BATCH = 1000  #", source, count=1))
+        env = dict(os.environ, HOME=self.a.home, HERDR_APP_HOME=self.a.home + "/app")
+        out = subprocess.check_output(["/usr/bin/python3", "-I", small, "setup", "--vault", self.a.vault, "--repo", self.a.remote], env=env)
+        self.ok(json.loads(out))
+        self.assertEqual(int(subprocess.check_output(["git", "-C", self.a.remote, "rev-list", "--count", "main"])), 2)
+        self.ok(self.b.setup())
+        self.assertEqual(self.a.files(), self.b.files())
 
     def test_due(self):
         self.pair(n="1\n")

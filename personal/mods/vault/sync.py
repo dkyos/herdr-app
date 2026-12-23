@@ -9,13 +9,15 @@
     sync.py resolve --file COPY --keep original|copy
     sync.py status
 
-Every command prints one JSON object. Nothing is ever force-pushed or reset. When a note changed
+Every command prints one JSON object. Nothing is ever force-pushed. Merges are worked out apart
+from the vault, and a file is only replaced while it still is what was committed a moment ago. When a note changed
 on two Macs, changes to different lines are merged; otherwise this Mac's note keeps its name and
 the other is saved beside it as "<name> (sync conflict <time>)". What `resolve` puts away goes to
 the Trash. A file holding a token or a password is never uploaded. Runs while Herdr is open: a launchd job would need its own access to ~/Documents.
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -31,6 +33,7 @@ BRANCH = "main"
 MAX_FILE = 95 * 1024 * 1024  # GitHub refuses files over 100 MB.
 QUIET = 45                   # Seconds without a change before a scheduled sync,
 STARVED = 600                # but no longer than this since the last one.
+BATCH = 200 * 1024 * 1024    # One push stays under this: a slow line has to finish it in one run.
 COPY = re.compile(r" \(sync conflict \d{4}-\d\d-\d\d \d{6}(?: \d+)?\)")
 SKIP_DIRS = [".git", ".trash", ".venv", "venv", "node_modules", "site-packages", "__pycache__"]
 EXCLUDE = """# Written by Herdr's vault sync; edits here are replaced.
@@ -104,21 +107,31 @@ def is_local(repo):  # A folder instead of GitHub: for the tests.
     return repo.startswith("/")
 
 
+def nfc(text):
+    return unicodedata.normalize("NFC", text)
+
+
+def fold(rel):  # Two names that are one file on a Mac's disk.
+    return nfc(rel).casefold()
+
+
 class Vault:
     def __init__(self, root):
         self.root = os.path.realpath(root)
-        self.held = []
+        self.held, self.nested = [], []
         if not os.path.isdir(self.root):
             raise SyncError("no-vault", "The vault folder isn't there: " + root)
         if self.root in (os.path.realpath(HOME), "/"):
             raise SyncError("bad-vault", "Pick the vault's own folder")
 
-    def git(self, *args, ok=(0,), raw=False, timeout=540):
+    def git(self, *args, ok=(0,), raw=False, timeout=540, data=None, index=None):
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_MERGE_AUTOEDIT="no")
         for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
             env.pop(name, None)
+        if index:
+            env["GIT_INDEX_FILE"] = index
         try:
-            p = subprocess.run([tool("git"), "-C", self.root, *args], env=env, stdin=subprocess.DEVNULL,
+            p = subprocess.run([tool("git"), "-C", self.root, *args], env=env, input=data or b"",
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise SyncError("timeout", "git " + args[0] + " took too long")
@@ -154,7 +167,7 @@ class Vault:
         big, nested, newest = [], [], 0
         for folder, dirs, files in os.walk(self.root):
             if folder != self.root and (".git" in dirs or ".git" in files):
-                nested.append(os.path.relpath(folder, self.root))
+                nested.append(nfc(os.path.relpath(folder, self.root)))
                 dirs[:] = []
                 continue
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
@@ -165,7 +178,7 @@ class Vault:
                 except OSError:
                     continue
                 if st.st_size > MAX_FILE:
-                    big.append(os.path.relpath(path, self.root))
+                    big.append(nfc(os.path.relpath(path, self.root)))
                     continue
                 count, size = count + 1, size + st.st_size
                 if not name.startswith("workspace") and name != ".DS_Store":
@@ -196,11 +209,12 @@ class Vault:
                     raise SyncError("other", "Can't read %s: %s" % (name, e.strerror))
                 new[path] = seen
                 if seen[1]:
-                    held.append(unicodedata.normalize("NFC", os.path.relpath(path, self.root)))
+                    held.append(nfc(os.path.relpath(path, self.root)))
         write("secrets.json", new)
         return sorted(held)
 
     def exclude(self, found):
+        self.nested = found["nested"]
         quote = lambda p: "/" + re.sub(r"([\\*?\[\] ])", r"\\\1", p)
         text = EXCLUDE + "".join(quote(p) + "\n" for p in found["big"] + self.held) + "".join(quote(p) + "/\n" for p in found["nested"])
         path = self.path(".git/info/exclude")
@@ -213,12 +227,74 @@ class Vault:
             if rel in tracked:
                 raise SyncError("big-file", rel + " has grown over 95 MB")
 
+    def kept_here(self, rel):
+        """Held for a token, or in a folder that became a repository of its own."""
+        return rel in self.held or any(rel.startswith(n + "/") for n in self.nested)
+
+    def unstage(self, rels):
+        if rels and self.has("HEAD"):
+            self.git("reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", data=b"".join(b":(literal)" + r.encode("utf-8", "surrogateescape") + b"\0" for r in rels))
+        elif rels:
+            self.git("update-index", "--force-remove", "-z", "--stdin", data=b"".join(r.encode("utf-8", "surrogateescape") + b"\0" for r in rels))
+
+    def blobs(self, shas):
+        """Each blob's content, from one git."""
+        p = subprocess.Popen([tool("git"), "-C", self.root, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            for sha in shas:
+                p.stdin.write(sha.encode() + b"\n")
+                p.stdin.flush()
+                head = p.stdout.readline().split()
+                if len(head) != 3 or head[1] != b"blob":
+                    raise SyncError("git", "Can't read " + sha)
+                data = p.stdout.read(int(head[2]))
+                p.stdout.read(1)
+                yield data
+        finally:
+            p.stdin.close()
+            p.stdout.close()
+            p.wait()
+
+    def raw_diff(self, *args):
+        """[(status, path, old mode, old sha, new mode, new sha)]"""
+        out = self.names(*args, "--raw", "--no-renames", "--no-abbrev", "-z")
+        return [(meta.split()[4][0], rel, meta.split()[0][1:], meta.split()[2], meta.split()[1], meta.split()[3]) for meta, rel in zip(out[::2], out[1::2])]
+
+    def case_renames(self):
+        """git doesn't see "Note" becoming "note" on a Mac's disk: puts the new name in the index."""
+        disk = {}
+        for folder, dirs, files in os.walk(self.root):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for name in files:
+                rel = nfc(os.path.relpath(os.path.join(folder, name), self.root))
+                disk[fold(rel)] = rel
+        lines = b""
+        entries = [e.split("\t", 1) for e in self.names("ls-files", "-s", "-z")]
+        tracked = {rel for _, rel in entries}
+        for meta, rel in entries:
+            now = disk.get(fold(rel))
+            if now and now != nfc(rel) and now not in tracked:
+                mode, sha, _ = meta.split()
+                lines += b"0 %s\t%s\0" % (b"0" * 40, rel.encode("utf-8", "surrogateescape"))
+                lines += b"%s %s\t%s\0" % (mode.encode(), sha.encode(), now.encode("utf-8", "surrogateescape"))
+        if lines:
+            self.git("update-index", "-z", "--index-info", data=lines)
+
     def commit(self, allow_delete):
         self.git("add", "-A")
+        self.case_renames()
         # A synced note that has a token now: its last clean version stays in the repository.
-        changed = set(self.names("diff", "--cached", "--name-only", "--no-renames", "-z")) & set(self.held)
-        for rel in changed:
-            self.git("reset", "-q", "--", ":(literal)" + rel)
+        self.unstage([d[1] for d in self.raw_diff("diff", "--cached") if self.kept_here(d[1])])
+        # What is really about to go, whatever was saved since the files were read.
+        new = [d for d in self.raw_diff("diff", "--cached") if d[0] != "D" and d[4] in ("100644", "100755")]
+        sizes, late = {}, []
+        for d, data in zip(new, self.blobs(d[5] for d in new)):
+            sizes[d[1]] = len(data)
+            if len(data) > MAX_FILE or (b"\0" not in data[:8192] and SECRET.search(data)):
+                late.append(d[1])
+        self.unstage(late)
+        self.held = sorted(set(self.held) | {rel for rel in late if sizes[rel] <= MAX_FILE})
+        self.keep_renamed()
         gone = len(self.names("diff", "--cached", "--name-only", "--diff-filter=D", "--no-renames", "-z"))
         if gone and not allow_delete:
             before = len(self.names("ls-tree", "-r", "--name-only", "-z", "HEAD")) if self.has("HEAD") else 0
@@ -229,70 +305,228 @@ class Vault:
                 error.count = gone - moved
                 raise error
         if self.git("diff", "--cached", "--quiet", ok=(0, 1))[0] == 1:
-            host = os.uname().nodename.split(".")[0]
-            self.git("commit", "-q", "-m", "vault: sync from " + host)
+            message = "vault: sync from " + os.uname().nodename.split(".")[0]
+            self.in_parts([(d, sizes[d[1]]) for d in new if d[1] not in late], message)
+            self.git("commit", "-q", "-m", message)
 
-    def copy_name(self, rel):
+    def keep_renamed(self):
+        """A note that got a token and a new name: elsewhere the old one stays, not to vanish there."""
+        lost = [d for d in self.raw_diff("diff", "--cached") if d[0] == "D"]
+        if not lost or not self.held:
+            return
+        tracked, held = set(self.names("ls-files", "-z")), []
+        for rel in self.held:
+            if rel not in tracked:
+                try:
+                    with open(self.path(rel), "rb") as f:
+                        held.append(set(f.read().split(b"\n")) - {b""})
+                except OSError:
+                    pass
+        if held:
+            same = []
+            for d, data in zip(lost, self.blobs(d[3] for d in lost)):
+                lines = set(data.split(b"\n")) - {b""}
+                if lines and any(len(lines & h) * 2 >= len(lines) for h in held):
+                    same.append(d[1])
+            self.unstage(same)
+
+    def in_parts(self, new, message):
+        """A very large first upload goes up piece by piece, so that a slow line gets it done."""
+        if sum(size for _, size in new) <= BATCH:
+            return
+        index = self.path(".git/herdr-index")
+        part, size = [], 0
+        for i, (d, n) in enumerate(new):
+            part.append(b"%s %s\t%s\0" % (d[4].encode(), d[5].encode(), d[1].encode("utf-8", "surrogateescape")))
+            size += n
+            if size < BATCH or i == len(new) - 1:
+                continue
+            head = self.git("rev-parse", "HEAD").strip() if self.has("HEAD") else None
+            self.git("read-tree", *([head] if head else ["--empty"]), index=index)
+            self.git("update-index", "-z", "--index-info", data=b"".join(part), index=index)
+            tree = self.git("write-tree", index=index).strip()
+            commit = self.git("commit-tree", tree, *(["-p", head] if head else []), "-m", message).strip()
+            self.git("update-ref", "HEAD", commit)
+            self.git("push", "-q", "origin", "HEAD:refs/heads/" + BRANCH, ok=None)
+            part, size = [], 0
+
+    def copy_name(self, rel, taken=()):
         base, ext = os.path.splitext(rel)
         base = COPY.sub("", base)
+        folder, name = os.path.split(base)
+        base = os.path.join(folder, name[:200])  # A file's name can't be longer than 255.
         stamp = time.strftime("%Y-%m-%d %H%M%S")
         n = 1
         while True:
             name = "%s (sync conflict %s%s)%s" % (base, stamp, "" if n == 1 else " %d" % n, ext)
-            if not os.path.lexists(self.path(name)):
+            if not os.path.lexists(self.path(name)) and name not in taken:
                 return name
             n += 1
 
-    def settle(self):
-        """Ends a merge: this Mac's version keeps the name, the other becomes a copy beside it."""
-        stages = {}
+    def end_old_merge(self):
+        """An earlier version merged in the vault itself. Ends one that was cut off; what was
+        written since stays, and the merge is made again."""
+        out = self.git("merge-tree", "--write-tree", "-z", "--allow-unrelated-histories", "HEAD", "origin/" + BRANCH, ok=None)[1].split("\0")
         for entry in self.names("ls-files", "-u", "-z"):
             meta, rel = entry.split("\t", 1)
             mode, sha, stage = meta.split()
-            stages.setdefault(rel, {})[stage] = (mode, sha)
-        for rel, side in stages.items():
+            if stage != "2" or mode not in ("100644", "100755"):
+                continue
+            code, marked = self.git("rev-parse", "-q", "--verify", "%s:%s" % (out[0], rel), ok=None)
+            if code == 0 and self.on_disk(rel) == marked.strip():
+                self.put(rel, mode, next(self.blobs([sha])))
+        self.git("merge", "--quit")
+        self.git("reset", "-q")
+
+    def on_disk(self, rel):
+        """What git would call the file there now; None when there is none."""
+        path = self.path(rel)
+        try:
+            if os.path.islink(path):
+                data = os.fsencode(os.readlink(path))
+            else:
+                with open(path, "rb") as f:
+                    data = f.read()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+    def put(self, rel, mode, data):
+        path, tmp = self.path(rel), self.path(".git/herdr-new")
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if mode == "120000":
+            os.symlink(os.fsdecode(data), tmp)
+        else:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.chmod(tmp, 0o755 if mode == "100755" else 0o644)
+        os.replace(tmp, path)
+
+    def merged_tree(self, head, ref):
+        """The tree both sides make. This Mac's version keeps the name; the other is a copy beside it."""
+        if not head:
+            tree, conflicts = self.git("rev-parse", ref + "^{tree}").strip(), []
+        else:
+            code, out = self.git("-c", "merge.renames=false", "merge-tree", "--write-tree", "-z", "--allow-unrelated-histories", head, ref, ok=(0, 1))
+            out = out.split("\0")
+            tree, conflicts = out[0], out[1:out.index("", 1)] if code else []
+        entries = {}
+        for entry in self.names("ls-tree", "-r", "-z", tree):
+            meta, rel = entry.split("\t", 1)
+            entries[rel] = (meta.split()[0], meta.split()[2])
+        sides = {}
+        for entry in conflicts:
+            meta, rel = entry.split("\t", 1)
+            mode, sha, stage = meta.split()
+            sides.setdefault(rel, {})[stage] = (mode, sha)
+        for rel, side in sides.items():
             ours, theirs = side.get("2"), side.get("3")
-            if any(s and s[0] not in ("100644", "100755") for s in (ours, theirs)):
-                raise SyncError("git", "Can't merge " + rel)
-            for kept, name in ((ours or theirs, rel), (theirs if ours else None, None)):
-                if not kept:
-                    continue
-                name = name or self.copy_name(rel)
-                os.makedirs(os.path.dirname(self.path(name)), exist_ok=True)
-                with open(self.path(name) + ".synctmp", "wb") as f:
-                    f.write(self.git("cat-file", "blob", kept[1], raw=True))
-                os.replace(self.path(name) + ".synctmp", self.path(name))
-                self.git("add", "-f", "--", name)
-        self.git("commit", "-q", "--no-edit")
+            if not ours and not theirs:
+                entries.pop(rel, None)
+                continue
+            entries[rel] = ours or theirs
+            if ours and theirs and ours != theirs:
+                entries[self.copy_name(rel, entries)] = theirs
+        # "Note" and "note" are one file on a Mac: the one that is here keeps its name.
+        mine = set(self.names("ls-tree", "-r", "--name-only", "-z", head)) if head else set()
+        groups = {}
+        for rel in entries:
+            groups.setdefault(fold(rel), []).append(rel)
+        for rels in groups.values():
+            rels.sort(key=lambda rel: (rel not in mine, rel))
+            for rel in rels[1:]:
+                other = entries.pop(rel)
+                if other[1] != entries[rels[0]][1]:
+                    entries[self.copy_name(rel, entries)] = other
+        index = self.path(".git/herdr-index")
+        self.git("read-tree", "--empty", index=index)
+        self.git("update-index", "-z", "--index-info", index=index, data=b"".join(
+            b"%s %s\t%s\0" % (mode.encode(), sha.encode(), rel.encode("utf-8", "surrogateescape")) for rel, (mode, sha) in entries.items()))
+        return self.git("write-tree", index=index).strip()
 
     def merge(self):
         ref = "origin/" + BRANCH
         if not self.has(ref) or self.git("merge-base", "--is-ancestor", ref, "HEAD", ok=None)[0] == 0:
             return False
-        code, _ = self.git("-c", "merge.renames=false", "-c", "merge.conflictStyle=merge", "merge", "--no-edit",
-                           "--allow-unrelated-histories", ref, ok=None)
-        if code and not self.merging():
-            # A note was saved while this ran, so git left everything alone: next time.
-            raise SyncError("busy", "The vault changed during the sync")
-        if code:
-            try:
-                self.settle()
-            except SyncError:
-                self.git("merge", "--abort", ok=None)
-                raise
+        head = self.git("rev-parse", "HEAD").strip() if self.has("HEAD") else None
+        tree = self.merged_tree(head, ref)
+        nothing = self.git("hash-object", "-t", "tree", "-w", "--stdin").strip()
+        changes = self.raw_diff("diff-tree", "-r", head or nothing, tree)
+        before = {fold(d[1]): d[3] for d in changes if d[0] == "D"}
+        for status, rel, _, _, mode, _ in changes:
+            if mode == "160000" or any(p.lower() in (".git", "..") for p in rel.split("/")):
+                raise SyncError("git", "Can't merge " + rel)
+            folder = os.path.dirname(self.path(rel))
+            while not os.path.isdir(folder) and folder != self.root:
+                folder = os.path.dirname(folder)
+            if os.path.commonpath([os.path.realpath(folder), self.root]) != self.root or (status != "D" and os.path.isdir(self.path(rel)) and not os.path.islink(self.path(rel))):
+                raise SyncError("git", "Can't merge " + rel)
+
+        def differs(d):
+            """Whether something else is on the disk than was committed (nothing at all may be written over)."""
+            now = self.on_disk(d[1])
+            return now is not None and now not in (d[3], d[5], before.get(fold(d[1])))
+
+        def ignored(rel):
+            return self.kept_here(rel) or self.git("check-ignore", "-q", "--no-index", "--", rel, ok=None)[0] == 0
+
+        for d in changes:
+            if d[0] != "D" and differs(d) and not ignored(d[1]):
+                # Saved while this ran: it is committed first, next time. Nothing has been touched.
+                raise SyncError("busy", "The vault changed during the sync")
+        # The files first, then the commit: were this cut off, what is here already would just be
+        # committed as this Mac's, and it is what the other one has.
+        for d in changes:
+            if d[0] == "D" and self.on_disk(d[1]) == d[3] and not self.kept_here(d[1]):
+                os.unlink(self.path(d[1]))
+                folder = os.path.dirname(d[1])
+                while folder:
+                    try:
+                        os.rmdir(self.path(folder))
+                    except OSError:
+                        break
+                    folder = os.path.dirname(folder)
+        new = [d for d in changes if d[0] != "D" and not any(d[1].startswith(n + "/") for n in self.nested)]
+        for d, data in zip(new, self.blobs(d[5] for d in new)):
+            _, rel, _, _, mode, sha = d
+            if differs(d):
+                if ignored(rel):
+                    # A text that never leaves this Mac steps aside for the synced one, as a copy.
+                    aside = self.copy_name(rel)
+                    os.rename(self.path(rel), self.path(aside))
+                    if rel in self.held:
+                        self.held = sorted(set(self.held) - {rel} | {aside})
+                else:
+                    self.put(self.copy_name(rel), mode, data)  # Saved this very moment: both stay.
+                    continue
+            if self.on_disk(rel) != sha or d[2] != mode:
+                self.put(rel, mode, data)
+        if head and (self.git("merge-base", "--is-ancestor", head, ref, ok=None)[0] or tree != self.git("rev-parse", ref + "^{tree}").strip()):
+            made = self.git("commit-tree", tree, "-p", head, "-p", ref, "-m", "vault: merge").strip()
+        elif tree != self.git("rev-parse", ref + "^{tree}").strip():
+            made = self.git("commit-tree", tree, "-p", ref, "-m", "vault: merge").strip()
+        else:
+            made = self.git("rev-parse", ref).strip()
+        self.git("update-ref", "HEAD", made, *([head] if head else []))
+        self.git("reset", "-q")
         return True
 
     def copies(self):
-        return sorted(r for r in self.names("ls-files", "-z") if COPY.search(r) and os.path.exists(self.path(r)))
+        return sorted(r for r in {*self.names("ls-files", "-z"), *self.held} if COPY.search(r) and os.path.exists(self.path(r)))
 
     def sync(self, allow_delete=False):
-        lock = self.path(".git/index.lock")
-        if os.path.exists(lock) and time.time() - os.path.getmtime(lock) > 900:
-            os.unlink(lock)  # Left by a git that was stopped; no sync of ours is running.
+        # Left by a git that was stopped; no sync of ours is running.
+        locks = [self.path(".git/" + n) for n in ("index.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "herdr-index.lock")]
+        locks += [os.path.join(d, f) for d, _, fs in os.walk(self.path(".git/refs")) for f in fs if f.endswith(".lock")]
+        for lock in locks:
+            if os.path.exists(lock) and time.time() - os.path.getmtime(lock) > 900:
+                os.unlink(lock)
         self.held = self.secrets()
         self.exclude(self.scan())
         if self.merging():
-            self.settle()
+            self.end_old_merge()
         self.commit(allow_delete)
         received = False
         for attempt in range(4):
@@ -369,7 +603,7 @@ def do_sync(config, allow_delete=False):
         # Checked daily: a repository made public must not get another note.
         if time.time() - config.get("checked", 0) > 86400:
             must_be_private(config["repo"])
-            write("config.json", dict(config, checked=time.time()))
+            write("config.json", dict(read("config.json", config), checked=time.time()))
         vault.sync(allow_delete)
         record("ok", at=time.time(), copies=vault.copies(), held=vault.held)
     except SyncError as e:
@@ -434,9 +668,16 @@ def trash(path):
 
 def resolve(config, rel, keep):
     vault = Vault(config["vault"])
+    vault.held = read("status.json", {}).get("held", [])
     if rel not in vault.copies():
         raise SyncError("gone", "That copy is gone")
     copy, original = vault.path(rel), vault.path(COPY.sub("", rel))
+    if not os.path.lexists(original) and len(os.path.splitext(os.path.basename(original))[0]) == 200:
+        # A very long name was cut short in the copy's.
+        base, ext = os.path.splitext(os.path.basename(original))
+        whole = [n for n in os.listdir(os.path.dirname(original)) if nfc(n).startswith(nfc(base)) and n.endswith(ext) and not COPY.search(n)]
+        if len(whole) == 1:
+            original = os.path.join(os.path.dirname(original), whole[0])
     if keep == "original":
         trash(copy)
     else:
@@ -477,11 +718,18 @@ def main():
             print(json.dumps(status(), ensure_ascii=False))
             return
         with open(os.path.join(DATA, "lock"), "w") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                print(json.dumps(status(state="syncing"), ensure_ascii=False))
-                return
+            # A choice the person made waits for the sync that is running; another sync needn't.
+            until = time.time() + (300 if args.command in ("setup", "resolve", "allow-delete") else 0)
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.time() >= until:
+                        print(json.dumps(status(state="syncing"), ensure_ascii=False))
+                        return
+                    time.sleep(0.5)
+            config = read("config.json", {})
             if args.command == "setup":
                 setup(args)
             elif not config.get("repo"):
