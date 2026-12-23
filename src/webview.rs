@@ -6,11 +6,21 @@
 //!
 //! `browser.open {url, pane?}` puts a page over a pane (default: the focused one), or
 //! loads the URL in the one already there; `browser.close {pane?}` takes it away.
+//!
+//! `page.*` is the same view as part of a mod: an HTML file from the app's folder over a
+//! rectangle of the mod's pane, exchanging messages with that copy of the mod. The page
+//! calls `webkit.messageHandlers.herdr.postMessage(string)`, which arrives in the mod's
+//! `nextCommand()` as `page:<string>`; `page.send` calls the page's `herdrReceive(message)`.
+
+/// Space kept clear of the page inside its pane, in points: top, left, right, bottom.
+pub type Insets = [f64; 4];
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use super::Insets;
     use gpui::{Bounds, Pixels, Window};
-    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::encode::{Encode, Encoding};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
     use objc2::{msg_send, sel};
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -24,8 +34,14 @@ mod platform {
         /// Retained WKWebView.
         view: *mut AnyObject,
         url: String,
-        /// Points kept clear at the top of the pane's body (a mod's toolbar).
-        top: f64,
+        /// Kept clear in the pane's body (a mod's toolbar, its sidebars).
+        inset: Insets,
+        /// The copy of the mod whose page this is (`page.*`), else a web page (`browser.*`).
+        copy: Option<u64>,
+        /// The mod wants its page out of sight.
+        hidden: bool,
+        /// It gets the keyboard when it next shows.
+        focus: bool,
         /// The last state published to the mod, to publish only changes.
         published: Option<serde_json::Value>,
     }
@@ -67,11 +83,185 @@ mod platform {
         Ok(())
     }
 
+    /// No completion handler.
+    #[repr(transparent)]
+    struct NoBlock(*const std::ffi::c_void);
+    unsafe impl Encode for NoBlock {
+        const ENCODING: Encoding = Encoding::Block;
+    }
+
+    /// A message from a mod's page. Only the file the mod opened may speak: not a frame in
+    /// it, nor a site it was navigated to.
+    extern "C" fn received(_: &AnyObject, _: Sel, _: *mut AnyObject, message: *mut AnyObject) {
+        unsafe {
+            let view: *mut AnyObject = msg_send![message, webView];
+            let frame: *mut AnyObject = msg_send![message, frameInfo];
+            let body: *mut AnyObject = msg_send![message, body];
+            if view.is_null() || frame.is_null() || body.is_null() {
+                return;
+            }
+            let main: Bool = msg_send![frame, isMainFrame];
+            let Ok(string) = class("NSString") else { return };
+            let is_text: Bool = msg_send![body, isKindOfClass: string];
+            if !main.as_bool() || !is_text.as_bool() || !shows_file(view) {
+                return;
+            }
+            let copy = STATE.with(|s| s.borrow().pages.values().find(|p| p.view == view).and_then(|p| p.copy));
+            if let (Some(copy), Some(body)) = (copy, text(body)) {
+                crate::mods::send_page_message(copy, &body);
+            }
+        }
+    }
+
+    /// WebKit's process for the page died: the page is blank until it loads again, and then
+    /// asks its mod for its content as at first.
+    extern "C" fn died(_: &AnyObject, _: Sel, view: *mut AnyObject) {
+        unsafe { let _: *mut AnyObject = msg_send![view, reload]; }
+    }
+
+    unsafe fn shows_file(view: *mut AnyObject) -> bool {
+        unsafe {
+            let url: *mut AnyObject = msg_send![view, URL];
+            if url.is_null() {
+                return false;
+            }
+            let file: Bool = msg_send![url, isFileURL];
+            file.as_bool()
+        }
+    }
+
+    /// The one object that hears from mods' pages; it lives as long as the app.
+    fn listener() -> Result<*mut AnyObject, String> {
+        thread_local! {
+            static LISTENER: std::cell::Cell<*mut AnyObject> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+        }
+        let made = LISTENER.get();
+        if !made.is_null() {
+            return Ok(made);
+        }
+        let mut builder = ClassBuilder::new(c"HerdrPageListener", class("NSObject")?).ok_or("no page listener class")?;
+        let listener: *mut AnyObject = unsafe {
+            builder.add_method(sel!(userContentController:didReceiveScriptMessage:), received as extern "C" fn(_, _, _, _));
+            builder.add_method(sel!(webViewWebContentProcessDidTerminate:), died as extern "C" fn(_, _, _));
+            msg_send![builder.register(), new]
+        };
+        LISTENER.set(listener);
+        Ok(listener)
+    }
+
+    /// Shows a mod's own page (an HTML file) over its pane, or keeps the one there.
+    pub fn open_page(window: &Window, pane: &str, copy: u64, file: &std::path::Path, inset: Insets, zoom: f64) -> Result<(), String> {
+        let path = file.to_str().ok_or("the page's path isn't text")?;
+        if STATE.with(|s| s.borrow().pages.get(pane).is_some_and(|p| p.copy == Some(copy) && p.url == path)) {
+            return place_page(pane, copy, inset, zoom, false);
+        }
+        close(pane);
+        let parent = content_view(window).ok_or("no window view")?;
+        let listener = listener()?;
+        let view = unsafe {
+            let config: *mut AnyObject = msg_send![class("WKWebViewConfiguration")?, new];
+            let controller: *mut AnyObject = msg_send![config, userContentController];
+            let _: () = msg_send![controller, addScriptMessageHandler: listener, name: &*NSString::from_str("herdr")];
+            let alloc: *mut AnyObject = msg_send![class("WKWebView")?, alloc];
+            let zero = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
+            let view: *mut AnyObject = msg_send![alloc, initWithFrame: zero, configuration: config];
+            let _: () = msg_send![config, release];
+            if view.is_null() {
+                return Err("WebKit didn't make a view".into());
+            }
+            let _: () = msg_send![view, setNavigationDelegate: listener];
+            // The pane shows through until the page has drawn, not white.
+            let no: *mut AnyObject = msg_send![class("NSNumber")?, numberWithBool: Bool::NO];
+            let _: () = msg_send![view, setValue: no, forKey: &*NSString::from_str("drawsBackground")];
+            let _: () = msg_send![view, setPageZoom: zoom];
+            let _: () = msg_send![view, setHidden: Bool::YES];
+            let _: () = msg_send![parent, addSubview: view];
+            let url: *mut AnyObject = msg_send![class("NSURL")?, fileURLWithPath: &*NSString::from_str(path)];
+            // It reads itself only.
+            let _: *mut AnyObject = msg_send![view, loadFileURL: url, allowingReadAccessToURL: url];
+            view
+        };
+        STATE.with(|s| s.borrow_mut().pages.insert(pane.to_owned(), Page { view, url: path.to_owned(), inset, copy: Some(copy), hidden: false, focus: false, published: None }));
+        Ok(())
+    }
+
+    fn mod_page(pane: &str, copy: u64) -> Result<*mut AnyObject, String> {
+        STATE.with(|s| s.borrow().pages.get(pane).filter(|p| p.copy == Some(copy)).map(|p| p.view)).ok_or_else(|| "this mod has no page open".into())
+    }
+
+    /// Whether the page over this pane is a mod's own.
+    pub fn is_mod_page(pane: &str) -> bool {
+        STATE.with(|s| s.borrow().pages.get(pane).is_some_and(|p| p.copy.is_some()))
+    }
+
+    pub fn place_page(pane: &str, copy: u64, inset: Insets, zoom: f64, hidden: bool) -> Result<(), String> {
+        let view = mod_page(pane, copy)?;
+        STATE.with(|s| {
+            if let Some(p) = s.borrow_mut().pages.get_mut(pane) {
+                p.inset = inset;
+                p.hidden = hidden;
+                p.focus &= !hidden;
+            }
+        });
+        // At once: what the app draws there next must be seen, and get the typing.
+        if hidden {
+            if has_keyboard(view) {
+                give_back(view);
+            }
+            unsafe { let _: () = msg_send![view, setHidden: Bool::YES]; }
+        }
+        unsafe {
+            let now: f64 = msg_send![view, pageZoom];
+            if (now - zoom).abs() > 0.001 {
+                let _: () = msg_send![view, setPageZoom: zoom];
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands the page a message.
+    pub fn send(pane: &str, copy: u64, message: &serde_json::Value) -> Result<(), String> {
+        let view = mod_page(pane, copy)?;
+        let script = NSString::from_str(&format!("window.herdrReceive && window.herdrReceive({message}); null"));
+        unsafe {
+            if shows_file(view) {
+                let _: () = msg_send![view, evaluateJavaScript: &*script, completionHandler: NoBlock(std::ptr::null())];
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives a mod's page the keyboard.
+    pub fn focus_page(pane: &str, copy: u64) -> Result<(), String> {
+        let view = mod_page(pane, copy)?;
+        let shown = STATE.with(|s| {
+            let s = s.borrow();
+            !s.covered && s.drawn.contains(pane) && s.pages.get(pane).is_some_and(|p| !p.hidden)
+        });
+        STATE.with(|s| if let Some(p) = s.borrow_mut().pages.get_mut(pane) { p.focus = !shown && !p.hidden });
+        if shown && !has_keyboard(view) {
+            unsafe {
+                let window: *mut AnyObject = msg_send![view, window];
+                if !window.is_null() {
+                    // It may be about to show again (`place`): a hidden view can't take the keyboard.
+                    let _: () = msg_send![view, setHidden: Bool::NO];
+                    let _: Bool = msg_send![window, makeFirstResponder: view];
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn open(window: &Window, pane: &str, url: &str, top: f64) -> Result<(), String> {
+        // A site never loads in a mod's own page, which may speak to the mod.
+        if is_mod_page(pane) {
+            return Err("a mod's own page is there".into());
+        }
+        let inset = [top, 0., 0., 0.];
         let existing = STATE.with(|s| s.borrow().pages.get(pane).map(|p| p.view));
         if let Some(view) = existing {
             load(view, url)?;
-            STATE.with(|s| s.borrow_mut().pages.get_mut(pane).map(|p| { p.url = url.to_owned(); p.top = top; }));
+            STATE.with(|s| s.borrow_mut().pages.get_mut(pane).map(|p| { p.url = url.to_owned(); p.inset = inset; }));
             return Ok(());
         }
         let parent = content_view(window).ok_or("no window view")?;
@@ -102,7 +292,7 @@ mod platform {
             }
             return Err(e);
         }
-        STATE.with(|s| s.borrow_mut().pages.insert(pane.to_owned(), Page { view, url: url.to_owned(), top, published: None }));
+        STATE.with(|s| s.borrow_mut().pages.insert(pane.to_owned(), Page { view, url: url.to_owned(), inset, copy: None, hidden: false, focus: false, published: None }));
         Ok(())
     }
 
@@ -160,6 +350,12 @@ mod platform {
             give_back(page.view);
         }
         unsafe {
+            if page.copy.is_some() {
+                let config: *mut AnyObject = msg_send![page.view, configuration];
+                let controller: *mut AnyObject = msg_send![config, userContentController];
+                let _: () = msg_send![controller, removeScriptMessageHandlerForName: &*NSString::from_str("herdr")];
+                let _: () = msg_send![page.view, setNavigationDelegate: std::ptr::null_mut::<AnyObject>()];
+            }
             let _: () = msg_send![page.view, removeFromSuperview];
             let _: () = msg_send![page.view, release];
         }
@@ -241,9 +437,9 @@ mod platform {
         })
     }
 
-    /// Closes the pages whose pane is gone.
-    pub fn retain(keep: impl Fn(&str) -> bool) {
-        let gone: Vec<String> = STATE.with(|s| s.borrow().pages.keys().filter(|k| !keep(k)).cloned().collect());
+    /// Closes the pages whose pane, or whose mod's copy (`page.*`), is gone.
+    pub fn retain(keep: impl Fn(&str, Option<u64>) -> bool) {
+        let gone: Vec<String> = STATE.with(|s| s.borrow().pages.iter().filter(|(k, p)| !keep(k, p.copy)).map(|(k, _)| k.clone()).collect());
         for pane in gone {
             close(&pane);
         }
@@ -303,7 +499,7 @@ mod platform {
             let mut s = s.borrow_mut();
             s.covered = covered;
             for (pane, page) in &s.pages {
-                if covered || !s.drawn.contains(pane) {
+                if covered || page.hidden || !s.drawn.contains(pane) {
                     let shown: Bool = unsafe { msg_send![page.view, isHidden] };
                     if !shown.as_bool() && has_keyboard(page.view) {
                         give_back(page.view);
@@ -316,9 +512,9 @@ mod platform {
 
     /// Where the pane was laid out this frame (window coordinates, top left).
     pub fn place(window: &Window, pane: &str, b: Bounds<Pixels>) {
-        let Some((view, inset)) = STATE.with(|s| {
+        let Some((view, [top, left, right, bottom])) = STATE.with(|s| {
             let s = s.borrow();
-            (!s.covered && s.drawn.contains(pane)).then(|| s.pages.get(pane).map(|p| (p.view, p.top))).flatten()
+            (!s.covered && s.drawn.contains(pane)).then(|| s.pages.get(pane).filter(|p| !p.hidden).map(|p| (p.view, p.inset))).flatten()
         }) else {
             return;
         };
@@ -329,10 +525,10 @@ mod platform {
             // A gutter at the sides and bottom keeps the dividers' grab strips on the app's
             // view: a page there takes the mouse.
             let (x, top, w, h) = (
-                b.origin.x.as_f32() as f64 + GUTTER,
-                b.origin.y.as_f32() as f64 + inset,
-                b.size.width.as_f32() as f64 - 2. * GUTTER,
-                (b.size.height.as_f32() as f64 - inset - GUTTER).max(0.),
+                b.origin.x.as_f32() as f64 + left.max(GUTTER),
+                b.origin.y.as_f32() as f64 + top,
+                b.size.width.as_f32() as f64 - left.max(GUTTER) - right.max(GUTTER),
+                (b.size.height.as_f32() as f64 - top - bottom.max(GUTTER)).max(0.),
             );
             let y = if flipped.as_bool() { top } else { frame.size.height - top - h };
             let to = NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(0.), h.max(0.)));
@@ -341,13 +537,37 @@ mod platform {
                 let _: () = msg_send![view, setFrame: to];
             }
             let _: () = msg_send![view, setHidden: Bool::NO];
+            let focus = STATE.with(|s| s.borrow_mut().pages.get_mut(pane).is_some_and(|p| std::mem::take(&mut p.focus)));
+            if focus {
+                let window: *mut AnyObject = msg_send![view, window];
+                if !window.is_null() {
+                    let _: Bool = msg_send![window, makeFirstResponder: view];
+                }
+            }
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
+    use super::Insets;
     use gpui::{Bounds, Pixels, Window};
+    const MAC_ONLY: &str = "a mod's page over its pane is macOS only for now";
+    pub fn open_page(_: &Window, _: &str, _: u64, _: &std::path::Path, _: Insets, _: f64) -> Result<(), String> {
+        Err(MAC_ONLY.into())
+    }
+    pub fn place_page(_: &str, _: u64, _: Insets, _: f64, _: bool) -> Result<(), String> {
+        Err(MAC_ONLY.into())
+    }
+    pub fn send(_: &str, _: u64, _: &serde_json::Value) -> Result<(), String> {
+        Err(MAC_ONLY.into())
+    }
+    pub fn focus_page(_: &str, _: u64) -> Result<(), String> {
+        Err(MAC_ONLY.into())
+    }
+    pub fn is_mod_page(_: &str) -> bool {
+        false
+    }
     pub fn go(_: &str, _: &str) -> Result<(), String> {
         Err("web pages over panes are macOS only for now".into())
     }
@@ -360,7 +580,7 @@ mod platform {
     pub fn changed(_: &str) -> Option<serde_json::Value> {
         None
     }
-    pub fn retain(_: impl Fn(&str) -> bool) {}
+    pub fn retain(_: impl Fn(&str, Option<u64>) -> bool) {}
     pub fn keyboard_pane() -> Option<String> {
         None
     }

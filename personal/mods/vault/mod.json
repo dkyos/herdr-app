@@ -6,7 +6,7 @@
     { "title": "Vault: open notes", "command": "tab.new", "args": { "name": "Vault", "mod": "vault" }, "words": "obsidian notes markdown vault wiki" },
     { "title": "Vault: today's note", "command": "vault.daily", "words": "obsidian daily note journal today" },
     { "title": "Vault: find or create a note", "command": "vault.quick", "words": "obsidian note search switch open" },
-    { "title": "Vault: edit or read", "command": "vault.toggle", "words": "obsidian preview reading edit" },
+    { "title": "Vault: edit or read", "command": "vault.toggle", "words": "obsidian preview reading edit live" },
     { "title": "Vault: settings", "command": "vault.settings", "words": "obsidian options folder daily template" }
   ]
 }

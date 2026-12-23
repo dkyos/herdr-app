@@ -1,0 +1,52 @@
+:root { --font: "Apple SD Gothic Neo", -apple-system, sans-serif; --mono: Menlo, monospace; }
+html, body { margin: 0; height: 100%; background: var(--background); color: var(--foreground); overflow: hidden; }
+#note, .cm-editor { height: 100%; }
+#note .cm-editor { font: 15px/1.6 var(--font); }
+#note .cm-editor.cm-focused { outline: none; }
+#note .cm-scroller { font: inherit; line-height: inherit; overflow: auto; }
+#note .cm-content { box-sizing: border-box; width: 100%; max-width: 804px; margin: 0 auto; padding: 24px 32px 40vh; caret-color: var(--accent); }
+.wide #note .cm-content { max-width: none; }
+#note .cm-line { padding: 0; }
+#note .embed .cm-content { padding: 0; }
+#note .cm-cursor { border-left: 2px solid var(--accent); }
+#note .cm-selectionBackground, #note .cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--selection); }
+#note .cm-placeholder { color: var(--dim); }
+#note .title { font-size: 28px; line-height: 38px; font-weight: 600; padding-bottom: 14px; }
+#note .h { font-weight: 600; line-height: 1.4; padding-top: 10px; }
+#note .h1 { font-size: 26px; } #note .h2 { font-size: 23px; } #note .h3 { font-size: 20.5px; } #note .h4 { font-size: 18.5px; } #note .h5 { font-size: 16.5px; } #note .h6 { font-size: 15.5px; }
+#note .strong { font-weight: 700; } #note .em { font-style: italic; } #note .strike, #note s { text-decoration: line-through; color: var(--muted); }
+#note .mark, #note mark { background: color-mix(in srgb, var(--ansi3) 35%, transparent); color: inherit; border-radius: 2px; }
+#note .code { font: 0.87em var(--mono); background: var(--surface); border-radius: 4px; padding: 0.12em 0.35em; }
+#note .dim { color: var(--dim); }
+#note .link { color: var(--ansi4); cursor: pointer; } #note .link:hover { text-decoration: underline; } #note .link.missing { opacity: 0.6; }
+#note .tag { color: var(--ansi4); background: color-mix(in srgb, var(--ansi4) 14%, transparent); border-radius: 9px; padding: 1px 7px; font-size: 0.87em; cursor: pointer; }
+#note .bullet { color: var(--dim); display: inline-block; width: 0.6em; }
+#note .check { width: 15px; height: 15px; margin: 0 7px 0 0; vertical-align: -2px; accent-color: var(--accent); cursor: pointer; }
+#note .li.done { color: var(--dim); text-decoration: line-through; }
+#note .rule { display: inline-block; width: 100%; border-top: 1px solid var(--border); vertical-align: middle; }
+#note .quote { border-left: 3px solid var(--border); padding-left: 14px; color: var(--muted); }
+#note .callout { --c: var(--ansi4); background: color-mix(in srgb, var(--c) 11%, transparent); padding: 1px 14px; }
+#note .callout.green { --c: var(--ansi2); } #note .callout.yellow { --c: var(--ansi3); } #note .callout.red { --c: var(--ansi1); } #note .callout.purple { --c: var(--ansi5); } #note .callout.gray { --c: var(--dim); }
+#note .callout-first { color: var(--c); font-weight: 600; padding-top: 9px; border-radius: 6px 6px 0 0; }
+#note .callout-last { padding-bottom: 9px; border-radius: 0 0 6px 6px; } #note .callout-first.callout-last { border-radius: 6px; }
+#note .fence, #note .yaml, #note .table-source { font: 13px/1.55 var(--mono); }
+#note .fence { background: var(--surface); padding: 0 14px; }
+#note .fence-first { border-radius: 6px 6px 0 0; padding-top: 6px; } #note .fence-last { border-radius: 0 0 6px 6px; padding-bottom: 6px; }
+#note .yaml, #note .table-source { color: var(--muted); } #note .lang { color: var(--dim); font-size: 11px; }
+#note .props { padding-bottom: 16px; font-size: 13px; cursor: text; } #note .props-title { color: var(--muted); font-weight: 600; padding-bottom: 4px; }
+#note .prop { display: flex; gap: 12px; padding: 3px 0; } #note .prop-key { flex: none; width: 150px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+#note .prop-values { display: flex; flex-wrap: wrap; gap: 5px; } #note .pill { background: var(--selected); border-radius: 9px; padding: 0 8px; font-size: 12px; }
+#note .picture { max-width: 100%; border-radius: 4px; vertical-align: bottom; }
+#note .embed { display: block; border-left: 2px solid var(--accent); padding-left: 16px; cursor: pointer; } #note .embed.missing { border-color: var(--border); color: var(--dim); cursor: default; }
+#note .embed .cm-editor { height: auto; cursor: default; } #note .embed .cm-placeholder { display: none; } #note .embed-title { font-size: 13px; font-weight: 600; color: var(--muted); padding-bottom: 4px; }
+#note .table-wrap { position: relative; padding: 6px 0 12px; overflow-x: auto; }
+#note table { border-collapse: collapse; font-size: 14px; } #note th, #note td { border: 1px solid var(--border); padding: 5px 10px; min-width: 40px; text-align: left; vertical-align: top; outline: none; cursor: text; }
+#note th { background: var(--surface); font-weight: 600; } #note th:focus, #note td:focus { box-shadow: inset 0 0 0 2px var(--accent); }
+#note .table-tools { position: absolute; top: -12px; right: 0; display: none; gap: 4px; } #note .table-wrap:hover .table-tools { display: flex; }
+#note .table-tools button { font: 11px var(--mono); color: var(--muted); background: var(--raised); border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px; cursor: pointer; }
+#note .cm-panels, #note .cm-tooltip { background: var(--popover); color: var(--foreground); border-color: var(--border); }
+#note .cm-panels { border-bottom: 1px solid var(--border); } #note .cm-textfield { background: var(--surface); border: 1px solid var(--border); color: var(--foreground); }
+#note .cm-button { background: var(--raised); border: 1px solid var(--border); color: var(--foreground); }
+#note .cm-searchMatch { background: color-mix(in srgb, var(--ansi3) 40%, transparent); } #note .cm-selectionMatch { background: color-mix(in srgb, var(--ansi3) 18%, transparent); }
+#note .cm-tooltip-autocomplete > ul { font: 13px var(--font); max-height: 300px; } #note .cm-tooltip-autocomplete li { padding: 5px 10px; }
+#note .cm-tooltip-autocomplete li[aria-selected] { background: var(--selected); color: var(--foreground); } #note .cm-completionDetail { color: var(--dim); font-style: normal; font-size: 11px; }

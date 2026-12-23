@@ -1,0 +1,182 @@
+// bun test.js [filter]            the editor in a headless Chrome, with a stand-in for the mod
+// bun test.js --vault DIR i/n     opens part of a vault's notes (read only): each must come back exactly
+import { chromium } from "playwright-core";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+async function start(viewport = { width: 900, height: 900 }) {
+  const page = await browser.newPage({ viewport });
+  await page.route(/^(https?|wss?):/, r => r.abort());
+  page.errors = [];
+  page.on("pageerror", e => page.errors.push(String(e.stack ?? e)));
+  page.on("console", m => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) page.errors.push(m.text()); });
+  await page.addInitScript(() => { window.got = []; window.webkit = { messageHandlers: { herdr: { postMessage: s => window.got.push(JSON.parse(s)) } } }; });
+  await page.goto(new URL("../mods/vault/live.html", import.meta.url).href);
+  await page.evaluate(() => herdrReceive({ t: "setup", dark: true, vars: { background: "#16171a", foreground: "#e8e8ea", muted: "#a5a7ad", dim: "#74767d", border: "#303238", surface: "#202226", raised: "#292b30", popover: "#202226", selected: "#33363c", selection: "#3a5070", accent: "#7aa2f7", ansi1: "#f7768e", ansi2: "#9ece6a", ansi3: "#e0af68", ansi4: "#7aa2f7", ansi5: "#bb9af7" } }));
+  page.open = (text, more = {}) => page.evaluate(m => { window.got = []; herdrReceive(m); }, { t: "open", id: "n1", title: "노트", text, ...more });
+  page.tell = m => page.evaluate(m => herdrReceive(m), m);
+  page.got = t => page.evaluate(t => window.got.filter(m => m.t === t), t);
+  page.text = async () => { await page.tell({ t: "flush", n: 1 }); return (await page.got("change")).at(-1)?.text; };
+  page.shown = () => page.evaluate(() => [...document.querySelectorAll(".cm-line")].map(l => l.textContent).join("\n"));
+  return page;
+}
+
+const tests = {
+  async "marks hide until the cursor is there"(p) {
+    await p.open("# 제목\n\n**굵게** 그리고 `code` ==강조== [[다른 노트|별칭]] [링크](https://x.y)\n");
+    assert.equal(await p.shown(), "제목\n\n굵게 그리고 code 강조 별칭 링크\n");
+    await p.click(".strong"); await p.waitForTimeout(50);
+    assert.match(await p.shown(), /\*\*굵게\*\* 그리고 code/);
+    await p.keyboard.press("ArrowUp"); await p.keyboard.press("ArrowUp");
+    assert.match(await p.shown(), /^# 제목/);
+    assert.equal((await p.got("change")).length, 0);
+  },
+  async "typing changes that line only"(p) {
+    const text = "---\ntags: [a]\n---\n* 하나\n+ 둘\n\n| a|b |\n|--|:-:|\n|1 | 2|\n\nSetext\n===\n끝  \n";
+    await p.open(text);
+    await p.locator(".cm-line", { hasText: "둘" }).click();
+    await p.keyboard.press("End"); await p.keyboard.type("!");
+    assert.equal(await p.text(), text.replace("둘", "둘!"));
+  },
+  async "Korean input by composition"(p) {
+    const cdp = await p.context().newCDPSession(p);
+    await p.open("**굵게** 글\n- 항목\n", { focus: true });
+    const word = async parts => { for (const s of parts) await cdp.send("Input.imeSetComposition", { text: s, selectionStart: s.length, selectionEnd: s.length }); await cdp.send("Input.insertText", { text: parts.at(-1) }); };
+    await p.locator(".cm-line", { hasText: "글" }).click(); await p.keyboard.press("End");
+    await word(["ㅎ", "하", "한"]); await word(["ㄱ", "그", "글"]);
+    await p.locator(".cm-line", { hasText: "항목" }).click(); await p.keyboard.press("End"); await p.keyboard.press("Enter");
+    await word(["ㄴ", "나"]);
+    await p.keyboard.type(" **"); await word(["ㄷ", "다"]); await p.keyboard.type("**");
+    assert.equal(await p.text(), "**굵게** 글한글\n- 항목\n- 나 **다**\n");
+  },
+  async "a list goes on, and a checkbox ticks"(p) {
+    await p.open("- [ ] 할 일\n- [x] 한 일\n");
+    await p.locator(".check").first().click();
+    assert.equal(await p.text(), "- [x] 할 일\n- [x] 한 일\n");
+    await p.locator(".cm-line").nth(1).click(); await p.keyboard.press("End"); await p.keyboard.press("Enter"); await p.keyboard.type("새 일");
+    assert.equal(await p.text(), "- [x] 할 일\n- [x] 한 일\n- [ ] 새 일\n");
+  },
+  async "a table's cell is edited in place"(p) {
+    const text = "앞\n\n| 이름 | 값  |\n|---|:-:|\n| **가** |  1 |\n| 나 ||\n\n뒤\n";
+    await p.open(text);
+    assert.equal(await p.locator("td .strong").innerText(), "가");
+    const td = p.locator("td");
+    await td.nth(1).click(); await p.keyboard.type("2|3");
+    let want = text.replace("|  1 |", "|  12\\|3 |");
+    assert.equal(await p.text(), want);
+    await p.keyboard.press("Enter"); await p.keyboard.type("x");
+    want = want.replace("| 나 ||", "| 나 | x |");
+    assert.equal(await p.text(), want);
+    await p.keyboard.press("Tab"); await p.keyboard.type("다");
+    assert.equal(await p.text(), want.replace("| 나 | x |", "| 나 | x |\n| 다 |  |"));
+    await p.keyboard.press("Escape"); await p.keyboard.type("끝");
+    assert.equal(await p.text(), want.replace("| 나 | x |", "| 나 | x |\n| 다 |  |").replace("\n\n뒤", "\n끝\n뒤"));
+    await p.keyboard.press("Meta+z"); await p.keyboard.press("Meta+z"); await p.keyboard.press("Meta+z");
+    assert.equal(await p.locator("table").count(), 1);
+  },
+  async "Korean in a cell"(p) {
+    const cdp = await p.context().newCDPSession(p);
+    await p.open("| a | b |\n|---|---|\n| 1 | 2 |\n");
+    await p.locator("td").first().click();
+    for (const s of ["ㅎ", "하", "한"]) await cdp.send("Input.imeSetComposition", { text: s, selectionStart: 1, selectionEnd: 1 });
+    await cdp.send("Input.insertText", { text: "한" });
+    assert.equal(await p.text(), "| a | b |\n|---|---|\n| 1한 | 2 |\n");
+  },
+  async "line breaks stay as they were"(p) {
+    for (const text of ["a\r\nb\r\n", "a\nb\r\nc\n", "\ufeffa\n\n\n", "", "a\u2028b\n", "| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n"]) {
+      await p.open(text, { focus: true });
+      assert.equal((await p.got("refused")).length, 0, JSON.stringify(text));
+      await p.tell({ t: "jump", id: "n1", at: 0 }); await p.keyboard.type("Z");
+      assert.equal(await p.text(), "Z" + text);
+    }
+    await p.open("앞\r\n\r\n| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n");
+    await p.locator("td").nth(1).click(); await p.keyboard.type("9");
+    assert.equal(await p.text(), "앞\r\n\r\n| a | b |\r\n|---|---|\r\n| 1 | 29 |\r\n");
+  },
+  async "undo can't empty the note"(p) {
+    await p.open("안녕\n", { focus: true });
+    await p.keyboard.press("Meta+z");
+    assert.equal(await p.text(), undefined);
+  },
+  async "a change on disk keeps the cursor; typing wins over a stale one"(p) {
+    await p.open("하나\n둘\n셋\n");
+    await p.locator(".cm-line", { hasText: "셋" }).click(); await p.keyboard.press("End");
+    await p.tell({ t: "text", id: "n1", rev: 0, text: "하나 바뀜\n둘\n셋\n" });
+    assert.equal((await p.got("change")).length, 0);
+    await p.keyboard.type("!");
+    await p.tell({ t: "text", id: "n1", rev: 0, text: "디스크\n" });
+    assert.equal((await p.got("stale")).at(-1).text, "하나 바뀜\n둘\n셋!\n");
+    await p.tell({ t: "text", id: "n1", force: true, text: "디스크\n" });
+    assert.match(await p.shown(), /디스크/);
+  },
+  async "typing for another note is dropped, the last typing is handed over"(p) {
+    await p.open("하나\n", { focus: true });
+    await p.keyboard.type("가");
+    await p.evaluate(() => herdrReceive({ t: "open", id: "n2", title: "둘", text: "둘\n" }));
+    const c = (await p.got("change")).at(-1);
+    assert.deepEqual([c.id, c.text], ["n1", "가하나\n"]);
+    await p.tell({ t: "text", id: "n1", text: "x", force: true });
+    assert.match(await p.shown(), /둘/);
+  },
+  async "links are followed, and edited when the cursor is in them"(p) {
+    await p.open("가 [[폴더/노트#절|별칭]] 나 #태그 [밖](https://a.b/c)\n");
+    await p.click(".link"); await p.click(".tag"); await p.locator(".link").nth(1).click();
+    assert.deepEqual((await p.got("follow")).map(m => decodeURIComponent(m.url)), ["vault:폴더/노트#절|별칭", "vault-tag:태그", "https://a.b/c"]);
+  },
+  async "suggests notes after [["(p) {
+    await p.open("", { focus: true });
+    await p.keyboard.type("[[회");
+    await p.waitForFunction(() => got.some(m => m.t === "complete" && m.q === "회"));
+    const n = (await p.got("complete")).at(-1).n;
+    await p.tell({ t: "complete", n, items: [{ link: "업무/회의", name: "회의", folder: "업무" }] });
+    await p.waitForSelector(".cm-tooltip-autocomplete li");
+    await p.waitForTimeout(120); await p.keyboard.press("Enter"); await p.keyboard.type(" 끝");
+    assert.equal(await p.text(), "[[업무/회의]] 끝");
+  },
+  async "nothing in a note runs or loads as HTML"(p) {
+    await p.open("<img src=x onerror=\"window.bad=1\"> <script>window.bad=1</script>\n\n| <img src=x onerror=window.bad=1> | b |\n|---|---|\n| <b onclick=1>x</b> | 2 |\n");
+    await p.waitForTimeout(100);
+    assert.equal(await p.evaluate(() => window.bad), undefined);
+    assert.equal(await p.locator("#note img").count(), 0);
+  },
+};
+
+let failed = 0;
+const [flag, dir, part] = process.argv.slice(2);
+if (flag === "--vault") {
+  const [i, n] = (part ?? "0/1").split("/").map(Number), files = [];
+  const walk = d => { for (const f of readdirSync(d, { withFileTypes: true })) { if (f.name.startsWith(".") || f.name === "node_modules") continue; const at = join(d, f.name); if (f.isDirectory()) walk(at); else if (/\.md$/i.test(f.name) && statSync(at).size <= 1 << 20) files.push(at); } };
+  walk(dir);
+  const mine = files.sort().filter((_, k) => k % n === i), page = await start();
+  let slow = [0, ""], refused = 0;
+  for (const file of mine) {
+    const text = readFileSync(file, "utf8"), t = Date.now();
+    page.errors.length = 0;
+    await page.open(text);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const ms = Date.now() - t;
+    if (ms > slow[0]) slow = [ms, file];
+    // Through the whole note, then a letter at its end: nothing else may differ.
+    await page.evaluate(async () => { const s = document.querySelector(".cm-scroller"); for (let k = 1; k <= 4; k++) { s.scrollTop = s.scrollHeight * k / 4; await new Promise(requestAnimationFrame); } });
+    const early = (await page.got("change")).length;
+    if ((await page.got("refused")).length) { refused++; continue; }
+    await page.tell({ t: "focus", id: "n1" });
+    await page.evaluate(at => herdrReceive({ t: "jump", id: "n1", at }), text.length);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await page.keyboard.type("Z");
+    const back = await page.text();
+    if (early || back !== text + "Z" || page.errors.length) { failed++; console.log("FAIL", file, { early, same: back === text + "Z" }, page.errors[0]?.slice(0, 300)); }
+  }
+  console.log(`${part}: ${mine.length} notes, ${failed} failed, ${refused} refused, slowest ${slow[0]} ms (${slow[1].split("/").pop()})`);
+} else {
+  await Promise.all(Object.entries(tests).filter(([name]) => !flag || name.includes(flag)).map(async ([name, run]) => {
+    const p = await start();
+    try { await run(p); assert.deepEqual(p.errors, []); console.log("ok  ", name); }
+    catch (e) { failed++; console.log("FAIL", name, "\n", String(e.message).slice(0, 900), p.errors[0]?.slice(0, 400) ?? ""); }
+    await p.close();
+  }));
+}
+await browser.close();
+process.exit(failed ? 1 : 0);

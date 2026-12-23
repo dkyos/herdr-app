@@ -37,7 +37,7 @@ for m in sheet-side-tabs sheet-pane-prompt claude-sessions better-search side-br
   # mod.json first: a mod that shows up before its manifest is opened as a layout block,
   # not as the popup its manifest describes.
   for f in "$here/mods/$m/mod.json" "$here/mods/$m/mod.schema.json" "$here/mods/$m/"*.js "$here/mods/$m/"*.py \
-      "$here/mods/$m/"*.sh "$here/mods/$m/"*.applescript "$here/mods/$m/"*.svg; do
+      "$here/mods/$m/"*.sh "$here/mods/$m/"*.applescript "$here/mods/$m/"*.svg "$here/mods/$m/"*.html; do
     if [ -f "$f" ]; then put "$f" "$app/mods/$m"; fi
   done
 done

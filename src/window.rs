@@ -3512,6 +3512,21 @@ impl AppWindow {
         self.model.focused_pane()
     }
 
+    /// The pane whose page holds the keyboard becomes the focused one.
+    fn follow_page(&mut self, pane: &str, cx: &mut Context<Self>) {
+        if crate::webview::keyboard_pane().as_deref() == Some(pane)
+            && self.model.tab_of(pane).is_some()
+            && self.model.focused_pane().as_deref() != Some(pane)
+        {
+            self.model.focus_pane(pane);
+            self.focused_pane = None;
+            self.synced_model_pane = self.model.focused_pane();
+            self.web_focus = self.model.focused_pane();
+            self.publish(cx);
+            cx.notify();
+        }
+    }
+
     fn answer(&mut self, r: Result<Value, String>) {
         if let Err(e) = &r {
             tracing::warn!("{e}");
@@ -4344,7 +4359,7 @@ impl AppWindow {
                 self.write_person(|p| p.language = (code != crate::i18n::ENGLISH).then_some(code), window, cx);
             }
             // With a page holding the keyboard, cmd-+/-/0 zoom that page alone.
-            "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" if crate::webview::keyboard_pane().is_some() => {
+            "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" if crate::webview::keyboard_pane().is_some_and(|p| !crate::webview::is_mod_page(&p)) => {
                 let pane = crate::webview::keyboard_pane().unwrap_or_default();
                 let _ = crate::webview::zoom(&pane, name.trim_start_matches("app.zoom_"));
             }
@@ -4413,6 +4428,50 @@ impl AppWindow {
                 }
                 cx.notify();
             }
+            "page.open" | "page.place" | "page.send" | "page.focus" | "page.close" => {
+                // Only a mod's own run() carries its copy (mods.rs), so nothing else reaches its page.
+                let Some((pane, copy)) = a.get("copy").and_then(Value::as_u64)
+                    .and_then(|id| self.copies.iter().find(|(_, c)| c.id == id).map(|(pane, _)| (pane.clone(), id)))
+                else {
+                    // A copy closing as it is replaced: its page went with it.
+                    if name == "page.close" { return; }
+                    return self.fail(format!("{name}: only a mod in a pane can use it"));
+                };
+                let number = |key: &str, or: f64| a.get(key).and_then(Value::as_f64).filter(|n| n.is_finite()).unwrap_or(or);
+                let inset = ["top", "left", "right", "bottom"].map(|k| number(k, 0.).max(0.));
+                let zoom = number("zoom", 1.).clamp(0.25, 5.);
+                let done = match name {
+                    "page.open" => {
+                        let file = Self::arg(a, "file").unwrap_or_default();
+                        let mut parts = std::path::Path::new(file).components();
+                        if !file.ends_with(".html") || !parts.all(|p| matches!(p, std::path::Component::Normal(_))) {
+                            Err("file is an .html path inside the app's folder".into())
+                        } else {
+                            crate::webview::open_page(window, &pane, copy, &mods::app_dir().join(file), inset, zoom)
+                        }
+                    }
+                    "page.place" => crate::webview::place_page(&pane, copy, inset, zoom, a.get("hidden").and_then(Value::as_bool) == Some(true)),
+                    "page.send" => {
+                        if let Err(e) = crate::webview::send(&pane, copy, a.get("message").unwrap_or(&Value::Null)) {
+                            return self.fail(format!("{name}: {e}"));
+                        }
+                        return;
+                    }
+                    "page.focus" => {
+                        let done = crate::webview::focus_page(&pane, copy);
+                        if done.is_ok() { self.follow_page(&pane, cx); }
+                        done
+                    }
+                    _ => {
+                        if crate::webview::is_mod_page(&pane) { crate::webview::close(&pane); }
+                        Ok(())
+                    }
+                };
+                if let Err(e) = done {
+                    return self.fail(format!("{name}: {e}"));
+                }
+                cx.notify();
+            }
             "browser.panel" => {
                 // The side panel's browser (a `browser` block in the stack `panel-body`):
                 // shown with a URL, else toggled.
@@ -4465,17 +4524,7 @@ impl AppWindow {
                     mods::set_shared(format!("browser.state.{key}"), state);
                 }
                 // A click into the page gave it the keyboard: its pane is the focused one.
-                if crate::webview::keyboard_pane().as_deref() == Some(pane.as_str())
-                    && self.model.tab_of(&pane).is_some()
-                    && self.model.focused_pane().as_deref() != Some(pane.as_str())
-                {
-                    self.model.focus_pane(&pane);
-                    self.focused_pane = None;
-                    self.synced_model_pane = self.model.focused_pane();
-                    self.web_focus = self.model.focused_pane();
-                    self.publish(cx);
-                    cx.notify();
-                }
+                self.follow_page(&pane, cx);
                 return;
             }
             "browser.new" => {
@@ -6708,7 +6757,8 @@ impl Render for AppWindow {
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
-        crate::webview::retain(|pane| self.model.tab_of(pane).is_some() || self.shown_chrome().find(pane).is_some());
+        crate::webview::retain(|pane, copy| (self.model.tab_of(pane).is_some() || self.shown_chrome().find(pane).is_some())
+            && copy.is_none_or(|id| self.copies.get(pane).is_some_and(|c| c.id == id)));
         // The focus moved by key (pane.go, a new tab): a page holding the keyboard lets go.
         let focus_now = self.model.focused_pane();
         if focus_now != self.web_focus {

@@ -4,10 +4,11 @@
 //
 // Laid out as Obsidian is: a ribbon, a left sidebar (files, search), the open notes as tabs, and
 // a right sidebar (backlinks, links, outline). Both sidebars drag wider at their edge. A note is
-// read rendered, or edited as Markdown. ⌘O finds a note, or makes one of that name.
+// read rendered, edited as it is drawn (live.html, made from personal/vault-live, in a web view
+// over the note), or edited as Markdown. ⌘O finds a note, or makes one of that name.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list } from "gpui-base";
-import { exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, shared, setShared, tr, checking, home, appHome, pickFolder, nextCommand } from "herdr";
+import { exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, shared, setShared, tr, checking, home, appHome, pickFolder, nextCommand, run, commands, window } from "herdr";
 import { Vault, hidden, isNote, noteName } from "./index.js";
 import { headings, lineAt, blocks, inlineMarkdown, properties, section, IMAGE, mdTarget, linksIn } from "./parse.js";
 
@@ -21,6 +22,12 @@ const RIBBON = 44;
 const BAR = 38;
 const SIDE = { left: [180, 640], right: [180, 640] };
 const IMAGE_MAX = 8 * 1024 * 1024;
+// exec answers with 8 MiB at most, and base64 takes a third more.
+const LIVE_IMAGE_MAX = 5.9 * 1024 * 1024;
+const STATUS = 24;
+const EDGE = 5;
+// The app has web views for mods (this fork, on a Mac).
+const liveOk = () => window()?.platform === "macos" && commands().some(c => c.name === "page.open");
 const HEADING = [26, 23, 20.5, 18.5, 16.5, 15.5];
 // Obsidian's callout types, by color.
 const CALLOUTS = [
@@ -96,7 +103,9 @@ export default class VaultView extends View {
     this.saving = false;
     this.conflict = null;   // {disk}: changed elsewhere while there was unsaved typing
     this.seq = 0;
-    this.mode = store.get("mode", "read");
+    this.liveText = null;   // the note's text while it is edited live, else the editor has it
+    this.page = { open: false, ready: false, rev: 0, n: 0, flushes: new Map(), placed: "", setup: "" };
+    this.mode = this.startMode();
     this.side = store.get("side", null);     // null until Obsidian's own layout is read
     this.leftOpen = store.get("leftOpen", true);
     this.leftTab = "files";
@@ -137,6 +146,7 @@ export default class VaultView extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         await new Promise(resolve => { this.wake = resolve; });
+        if (this.wanted) { const mode = this.wanted; this.wanted = null; await this.changeMode(mode, cx); }
         if (this.asked) { const args = this.asked; this.asked = null; await this.sync(args, cx); }
         const request = shared("vault.request");
         if (!request) continue;
@@ -147,24 +157,28 @@ export default class VaultView extends View {
     });
     cx.spawn(async (cx) => {
       for (;;) {
-        await this.command(String(await nextCommand()).replace(/^vault[.:]/, ""), cx);
-        cx.notify();
+        const c = String(await nextCommand());
+        if (c.startsWith("page:")) { this.fromPage(JSON.parse(c.slice(5)), cx); continue; }
+        // Not waited for here: opening a note waits for the page's answer, which comes this way.
+        cx.spawn(async (cx) => { await this.command(c.replace(/^vault[.:]/, ""), cx); cx.notify(); });
       }
     });
   }
 
   async command(c, cx) {
-    if (c === "focus") (this.file && this.mode === "edit" && !this.showSettings ? this.editor : this.handle)?.focus();
+    if (c === "focus" && this.liveText !== null && !this.showSettings && !this.switcher) this.focusPage();
+    else if (c === "focus") (this.file && this.mode === "edit" && !this.showSettings ? this.editor : this.handle)?.focus();
     else if (c === "quick") this.openSwitcher();
     else if (c === "daily") await this.daily(cx);
-    else if (c === "toggle") this.toggleMode(cx);
+    else if (c === "toggle") await this.toggleMode(cx);
     else if (c === "settings") this.openSettings(cx);
   }
 
   async close() {
     this.watching?.cancel();
+    if (this.page.open) run("page.close");
     if (this.dirty && !this.conflict && this.file && this.editor) {
-      await writeTextFile(this.vault.abs(this.file), this.editor.value(), this.disk).catch(() => {});
+      await writeTextFile(this.vault.abs(this.file), this.noteText(), this.disk).catch(() => {});
     }
   }
 
@@ -225,6 +239,7 @@ export default class VaultView extends View {
     this.file = null;
     this.editor?.release();
     this.editor = null;
+    this.liveText = null;
     this.dirty = false;
     this.refs = [];
     this.message = null;
@@ -261,7 +276,7 @@ export default class VaultView extends View {
   }
 
   openSwitcher() { this.switcher = true; this.search.focus(); }
-  closeSwitcher() { this.switcher = false; this.search.set_value(""); this.query = ""; this.at = 0; this.handle.focus(); }
+  closeSwitcher() { this.switcher = false; this.search.set_value(""); this.query = ""; this.at = 0; if (this.liveText !== null) this.focusPage(); else this.handle.focus(); }
 
   searchText(cx) {
     const q = this.find.value().trim(), vault = this.vault, seq = this.findSeq = (this.findSeq ?? 0) + 1;
@@ -305,7 +320,7 @@ export default class VaultView extends View {
         }
       }
     };
-    await load(this.editor.value(), file, 0).catch(() => {});
+    await load(this.noteText(), file, 0).catch(() => {});
     if (this.file === file) cx.notify();
   }
 
@@ -318,6 +333,7 @@ export default class VaultView extends View {
     this.file = null;
     this.editor?.release();
     this.editor = null;
+    this.liveText = null;
     this.dirty = false;
     this.back = [];
     this.forward = [];
@@ -493,7 +509,10 @@ export default class VaultView extends View {
 
   results() {
     const q = this.query.trim().toLowerCase();
-    if (!q || !this.vault) return [];
+    return q && this.vault ? this.matches(q) : [];
+  }
+
+  matches(q) {
     const out = [];
     for (const rel of this.vault.files) {
       if (!isNote(rel)) continue;
@@ -514,6 +533,7 @@ export default class VaultView extends View {
     if (rel !== this.file) {
       await this.flush(cx);
       if (this.blocked(cx)) return;
+      this.page.file = null;
     }
     const text = await readTextFile(vault.abs(rel)).catch(e => { this.message = String(e?.message ?? e); return undefined; });
     if (text === undefined || this.vault !== vault) { cx.notify(); return; }
@@ -527,7 +547,7 @@ export default class VaultView extends View {
       else if (newTab && this.file) this.tabs.splice(++this.tabAt, 0, rel);
       this.tabs[this.tabAt] = rel;
       this.saveTabs();
-      this.mode = store.get("mode", "read");
+      this.mode = this.startMode();
       this.editor?.release();
       const t = theme();
       this.editor = EditorState.new({
@@ -548,6 +568,13 @@ export default class VaultView extends View {
     }
     const at = heading ? headings(text).find(h => h.text.toLowerCase() === heading.toLowerCase())?.at
       : line ? text.split("\n").slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0) : null;
+    if (this.mode === "live") {
+      if (this.liveText === null || this.page.file !== rel) { this.liveText = text; this.showLive({ at }); }
+      else if (at != null) this.jump(at);
+      await this.loadRefs(cx);
+      cx.notify();
+      return;
+    }
     await this.loadMedia(cx);
     if (at != null) this.jump(at); else this.readScroll.scroll_to_item(0);
     await this.loadRefs(cx);
@@ -563,17 +590,20 @@ export default class VaultView extends View {
 
   jump(at) {
     if (!this.editor) return;
+    if (this.liveText !== null) { this.tell({ t: "jump", id: this.page.id, at }); this.focusPage(); return; }
     this.editor.set_selected_range({ start: at, end: at });
     if (this.mode === "edit") { this.editor.focus(); return; }
     // Reading: to the heading there, or the one above it.
-    const n = headings(this.editor.value()).filter(h => h.at <= at).length - 1;
+    const n = headings(this.noteText()).filter(h => h.at <= at).length - 1;
     const { list, props } = this.reading();
     const i = list.findIndex(b => b.kind === "heading" && b.n === n);
     this.readScroll.scroll_to_item(i < 0 ? 0 : i + 1 + (props.length ? 1 : 0));
   }
 
   edited(cx) {
-    const text = this.editor.value();
+    const text = this.noteText();
+    // What the plain editor made of an unedited note (line breaks) isn't an edit.
+    if (this.liveText === null && this.untouched === text) return;
     const dirty = text !== this.disk;
     if (dirty !== this.dirty) { this.dirty = dirty; cx.notify(); }
     if (!dirty) return;
@@ -584,17 +614,17 @@ export default class VaultView extends View {
     });
   }
 
-  async flush(cx) { if (this.dirty) await this.save(cx); }
+  async flush(cx) { await this.flushPage(cx); if (this.dirty) await this.save(cx); }
 
   async save(cx) {
     if (!this.dirty || this.saving || this.conflict || !this.file) return;
-    const vault = this.vault, file = this.file, text = this.editor.value(), seq = this.seq;
+    const vault = this.vault, file = this.file, text = this.noteText(), seq = this.seq;
     this.saving = true;
     try {
       await writeTextFile(vault.abs(file), text, this.disk);
       if (this.file === file) {
         this.disk = text;
-        this.dirty = this.editor.value() !== text;
+        this.dirty = this.noteText() !== text;
       }
       if (await vault.update([vault.abs(file)], async () => text)) await this.loadRefs(cx);
     } catch (e) {
@@ -614,11 +644,13 @@ export default class VaultView extends View {
   // The open note changed on disk.
   async fromDisk(cx) {
     const file = this.file, abs = this.vault.abs(file);
+    await this.flushPage(cx);
     const text = await readTextFile(abs).catch(() => undefined);
     if (text === undefined || this.file !== file || text === this.disk) return;
     if (text === null) { this.message = tr("{name} was deleted or moved", { name: noteName(file) }); return; }
     if (!this.dirty) {
       this.disk = text;
+      if (this.liveText !== null) { this.liveText = text; this.tell({ t: "text", id: this.page.id, rev: this.page.rev, text }); return; }
       const sel = this.editor.selected_range();
       this.editor.set_value(text);
       const end = Math.min(sel.end, text.length);
@@ -637,7 +669,8 @@ export default class VaultView extends View {
   takeDisk() {
     this.message = null;
     this.disk = this.conflict.disk;
-    this.editor.set_value(this.disk);
+    if (this.liveText !== null) { this.liveText = this.disk; this.tell({ t: "text", id: this.page.id, text: this.disk, force: true }); }
+    else this.editor.set_value(this.disk);
     this.conflict = null;
     this.dirty = false;
   }
@@ -681,8 +714,8 @@ export default class VaultView extends View {
       await vault.update([abs], async () => text);
     }
     await this.openNote(rel, cx);
-    this.mode = "edit";
-    this.editor?.focus();
+    if (this.file !== rel) return;
+    if (this.mode === "live") this.focusPage(); else await this.changeMode(this.editMode(), cx);
   }
 
   async daily(cx) {
@@ -710,7 +743,7 @@ export default class VaultView extends View {
   }
 
   // A link clicked in the reading view.
-  follow(url, cx) {
+  follow(url, cx, newTab = false) {
     const vault = this.vault, from = this.file;
     cx.spawn(async (cx) => {
       if (url.startsWith("vault-tag:")) {
@@ -721,14 +754,14 @@ export default class VaultView extends View {
         cx.notify();
       } else if (url.startsWith("vault:")) {
         const { link, to } = vault.resolveRaw(decodeURIComponent(url.slice(6)), from);
-        if (to) await this.openNote(to, cx, { heading: link.heading });
+        if (to) await this.openNote(to, cx, { heading: link.heading, newTab });
         else if (link.target) await this.create(this.newPath(link.target), "", cx);
       } else if (/^(https?|mailto|obsidian):/i.test(url)) {
         await exec("open", [url]).catch(() => {});
       } else {
         const dest = mdTarget(url.replace(/^file:\/\//, ""));
         const to = dest && vault.resolve(dest, from);
-        if (to) await this.openNote(to, cx, { heading: dest.heading });
+        if (to) await this.openNote(to, cx, { heading: dest.heading, newTab });
       }
     });
   }
@@ -740,13 +773,165 @@ export default class VaultView extends View {
     cx.spawn(async (cx) => this.openNote(rel, cx, { push: false }));
   }
 
-  setMode(mode) { this.mode = mode; store.set("mode", mode); }
+  // The settings' choice; its handler has no context to wait in.
+  setMode(mode) { store.set("mode", mode); if (this.file) { this.wanted = mode; this.wake?.(); } else this.mode = mode; }
 
-  toggleMode(cx) {
-    this.mode = this.mode === "edit" ? "read" : "edit";
-    if (this.mode === "edit") this.editor?.focus();
-    else { this.editor?.blur(); this.handle.focus(); cx.spawn(async (cx) => this.loadMedia(cx)); }
+  startMode() { const mode = store.get("mode", "read"); return mode === "live" && !liveOk() ? "edit" : mode; }
+  editMode() { return liveOk() ? store.get("editor", "live") : "edit"; }
+
+  async toggleMode(cx) { await this.changeMode(this.mode === "read" ? this.editMode() : "read", cx); }
+
+  async changeMode(mode, cx) {
+    if (!this.editor || mode === this.mode) return;
+    if (this.liveText !== null) {
+      await this.flushPage(cx);
+      if (!this.editor || this.liveText === null) return;
+      this.editor.set_value(this.liveText);
+      this.untouched = this.dirty ? null : this.editor.value();
+      this.liveText = null;
+      this.page.file = null;
+    }
+    this.mode = mode;
+    if (mode === "live") {
+      this.liveText = this.dirty ? this.editor.value() : this.disk;
+      this.showLive({});
+      this.focusPage();
+    } else if (mode === "edit") this.editor.focus();
+    else { this.editor.blur(); this.handle.focus(); await this.loadMedia(cx); }
     cx.notify();
+  }
+
+  // ── Live editing ───────────────────────────────────────────────────────────
+
+  // The note's text, wherever it is being edited.
+  noteText() { return this.liveText ?? this.editor.value(); }
+
+  tell(message) { if (this.page.ready) run("page.send", { message }); }
+
+  // Hands the open note to the page (as soon as the page is there).
+  showLive({ at = null }) {
+    const p = this.page;
+    p.file = this.file;
+    p.id = `${++p.n}`;
+    p.rev = 0;
+    p.at = at;
+    if (p.ready) this.sendNote();
+  }
+
+  sendNote() {
+    const p = this.page, props = properties(this.liveText);
+    const wide = this.settings?.readableLineLength === false || props.some(([k, v]) => /^cssclass(es)?$/.test(k) && v.includes("wide-page"));
+    p.rev = 0;
+    this.tell({ t: "open", id: p.id, title: noteName(this.file), text: this.liveText, wide, at: p.at });
+    p.at = null;
+  }
+
+  focusPage() { this.page.focus = true; this.handle.focus(); }
+
+  // The page's last typing, before the note is saved, left or read again.
+  async flushPage(cx) {
+    const p = this.page;
+    if (this.liveText === null || !p.ready) return;
+    const n = ++p.n;
+    await Promise.race([new Promise(resolve => { p.flushes.set(n, resolve); this.tell({ t: "flush", n }); }), cx.sleep(500)]);
+    p.flushes.delete(n);
+  }
+
+  fromPage(m, cx) {
+    const p = this.page;
+    if (m.t === "ready") {
+      p.ready = true;
+      p.setup = "";
+      this.setUpPage(theme());
+      if (this.liveText !== null) this.sendNote();
+      cx.notify();
+      return;
+    }
+    if (m.t === "flushed") { p.flushes.get(m.n)?.(); return; }
+    if (m.t === "focus") { run("page.focus"); return; }
+    if (m.t === "key") { this.key({ keystroke: m.key }, cx); return; }
+    if (this.liveText === null) return;
+    if (m.t === "follow") { this.follow(m.url, cx, m.newTab); return; }
+    if (m.t === "complete") { this.tell({ t: "complete", n: m.n, items: this.suggestions(m.q) }); return; }
+    if (m.id !== p.id) return;
+    if (m.t === "change" || m.t === "stale") {
+      p.rev = m.rev;
+      this.liveText = m.text;
+      // The disk's text came while this was typed: both are kept until one is chosen.
+      if (m.t === "stale" && m.text !== this.disk) { this.conflict = { disk: this.disk }; this.dirty = true; cx.notify(); }
+      else this.edited(cx);
+    } else if (m.t === "ask") cx.spawn(async (cx) => this.answer(m, cx));
+    else if (m.t === "refused") {
+      this.message = tr("This note can't be edited live; it is open as Markdown instead.");
+      cx.spawn(async (cx) => this.changeMode("edit", cx));
+    }
+  }
+
+  suggestions(q) {
+    const v = this.vault, all = q.trim() ? this.matches(q.trim().toLowerCase()) : [...new Set([...this.back].reverse())];
+    return all.filter(rel => rel !== this.file).slice(0, 30).map(rel => {
+      const name = noteName(rel);
+      return { name, folder: dirOf(rel), link: v.resolve({ target: name, heading: null }, this.file) === rel ? name : rel.replace(/\.md$/i, "") };
+    });
+  }
+
+  // Which links have a note, and what embeds show.
+  async answer(m, cx) {
+    const v = this.vault, from = this.file, links = {}, found = {};
+    for (const raw of m.links ?? []) links[raw] = Boolean(v.resolveRaw(raw, from).to);
+    if (m.links?.length) this.tell({ t: "answers", id: m.id, links });
+    for (const key of m.media ?? []) {
+      const link = key.startsWith("md:") ? mdTarget(key.slice(3)) : v.resolveRaw(key, from).link;
+      const to = link && v.resolve(link, from);
+      let answer = { missing: true };
+      if (to && isNote(to)) {
+        const text = await readTextFile(v.abs(to)).catch(() => null);
+        if (text !== null) answer = { text: link.heading ? section(text, link.heading) : text };
+      } else if (to && IMAGE.test(to)) {
+        const size = Number((await exec("/usr/bin/stat", ["-f", "%z", v.abs(to)]).catch(() => ({ stdout: "" }))).stdout);
+        answer = {};
+        if (size > 0 && size <= LIVE_IMAGE_MAX) {
+          const { code, stdout } = await exec("/usr/bin/base64", ["-i", v.abs(to)]).catch(() => ({ code: 1 }));
+          const type = to.split(".").pop().toLowerCase();
+          if (code === 0) answer = { src: `data:image/${{ jpg: "jpeg", svg: "svg+xml" }[type] ?? type};base64,${stdout.trim()}` };
+        }
+      } else if (to) answer = {};
+      if (m.id !== this.page.id) return;
+      found[key] = answer;
+      this.tell({ t: "answers", id: m.id, media: { [key]: answer } });
+    }
+  }
+
+  setUpPage(t) {
+    const p = this.page;
+    const names = ["background", "surface", "raised", "popover", "selected", "border", "foreground", "muted", "dim", "accent", "selection", "ansi1", "ansi2", "ansi3", "ansi4", "ansi5"];
+    const vars = Object.fromEntries(names.map(n => [n, t[n]]));
+    const [r, g, b] = [1, 3, 5].map(i => parseInt(String(t.background).slice(i, i + 2), 16));
+    const message = { t: "setup", vars, dark: r * 0.3 + g * 0.6 + b * 0.1 < 128, words: {
+      properties: tr("Properties"), missing: tr("“{name}” isn't in the vault"), source: tr("Edit as Markdown"), row: tr("Add a row"), empty: tr("Write something…") } };
+    const key = JSON.stringify(message);
+    if (key === p.setup) return;
+    p.setup = key;
+    this.tell(message);
+  }
+
+  // Keeps the page over the note's own place, and out of the way of what the app draws there.
+  placePage(t, zoom, left) {
+    const p = this.page, on = this.liveText !== null && !this.showSettings && !this.switcher && !this.drag;
+    if (!p.open && !on) return;
+    if (on && this.size && this.body) {
+      const x = (RIBBON + (left ? (this.widths.left ?? 290) + EDGE : 0)) * zoom, bottom = STATUS * zoom;
+      p.inset = { top: this.size.height - bottom - this.body.height, left: x, right: this.size.width - x - this.body.width, bottom, zoom };
+      for (const k of Object.keys(p.inset)) p.inset[k] = Math.max(0, Math.round(p.inset[k] * 100) / 100);
+    }
+    if (!p.inset) return;
+    if (!p.open) { p.open = true; run("page.open", { file: "mods/vault/live.html", ...p.inset }); }
+    const placed = { ...p.inset, hidden: !on }, key = JSON.stringify(placed);
+    if (key !== p.placed) { p.placed = key; run("page.place", placed); }
+    if (!p.ready) return;
+    this.setUpPage(t);
+    if (p.version !== this.vault.version) { p.version = this.vault.version; if (on) this.tell({ t: "vault", id: p.id }); }
+    if (on && p.focus) { p.focus = false; run("page.focus"); this.tell({ t: "focus", id: p.id }); }
   }
 
   // ── View ───────────────────────────────────────────────────────────────────
@@ -764,7 +949,9 @@ export default class VaultView extends View {
     if (!this.vault) return root.child(this.empty(t));
     // A narrow pane gives the note the room: first the right sidebar goes, then the left one.
     const width = this.size ? this.size.width / (font.zoom || 1) : 1200;
-    const left = this.leftOpen && width > 560, right = this.side && width > 900 && !this.showSettings && Boolean(this.file);
+    const left = this.leftOpen && width > 560;
+    this.placePage(t, font.zoom || 1, left);
+    const right = this.side && width > 900 && !this.showSettings && Boolean(this.file);
     return root
       .on_window_mouse_move((e, cx) => this.dragged(e, cx))
       .on_mouse_up("left", (_e, cx) => this.dropEdge(cx))
@@ -780,7 +967,7 @@ export default class VaultView extends View {
 
   edge(t, side) {
     const on = this.drag?.side === side;
-    return div().id(`vault-edge-${side}`).w(5).h_full().flex_none().cursor_col_resize().bg(on ? t.accent : t.background)
+    return div().id(`vault-edge-${side}`).w(EDGE).h_full().flex_none().cursor_col_resize().bg(on ? t.accent : t.background)
       .hover(s => s.bg(t.accent))
       .on_mouse_down("left", (e, cx) => {
         cx.stop_propagation();
@@ -809,7 +996,7 @@ export default class VaultView extends View {
   key(e, cx) {
     const k = e.keystroke;
     if (k === "cmd-o") this.openSwitcher();
-    else if (k === "cmd-e" && this.file) this.toggleMode(cx);
+    else if (k === "cmd-e" && this.file) cx.spawn(async (cx) => this.toggleMode(cx));
     else if (k === "cmd-s") cx.spawn(async (cx) => this.flush(cx));
     else if (this.switcher && this.query && (k === "down" || k === "up")) {
       const n = this.results().length;
@@ -817,7 +1004,7 @@ export default class VaultView extends View {
     } else if (k === "escape" && this.switcher) this.closeSwitcher();
     else if (k === "escape" && this.showSettings) this.showSettings = false;
     else return;
-    cx.stop_propagation();
+    cx.stop_propagation?.();
     cx.notify();
   }
 
@@ -859,7 +1046,7 @@ export default class VaultView extends View {
         .child(heading(tr("Sync between Macs")))
         .children(this.syncRows(t, row, choice, input))
         .child(heading(tr("View")))
-        .child(row(tr("Notes open for"), null, choice("mode", store.get("mode", "read"), [["edit", tr("Editing")], ["read", tr("Reading")]], m => this.setMode(m))))
+        .child(row(tr("Notes open for"), null, choice("mode", store.get("mode", "read"), [...(liveOk() ? [["live", tr("Live editing")]] : []), ["edit", tr("Editing")], ["read", tr("Reading")]], m => this.setMode(m))))
         .child(row(tr("Links and outline"), tr("The panel at the right of a note, in a wide enough pane"),
           choice("side", this.side, [[true, tr("Show")], [false, tr("Hide")]], s => { this.side = s; store.set("side", s); })))
         .child(heading(tr("New notes")))
@@ -1094,7 +1281,7 @@ export default class VaultView extends View {
 
   // The open note's blocks, parsed again only when it or the vault changed.
   reading() {
-    const text = this.editor.value(), v = this.vault, c = this.read;
+    const text = this.noteText(), v = this.vault, c = this.read;
     if (c && c.text === text && c.version === v.version && c.file === this.file) return c;
     return this.read = { text, version: v.version, file: this.file, props: properties(text),
       list: blocks(text, link => Boolean(v.resolve(link, this.file))) };
@@ -1177,7 +1364,7 @@ export default class VaultView extends View {
         .child(this.button(t, "vault-today", tr("Today's note"), (cx) => cx.spawn(async (cx) => this.daily(cx))))
         .when(Boolean(this.message), el => el.child(div().text_size(12).text_color(t.blocked).child(this.message))));
     }
-    const editing = this.mode === "edit", dir = dirOf(this.file), text = this.editor.value();
+    const editing = this.mode !== "read", dir = dirOf(this.file), text = this.noteText();
     const state = this.conflict ? tr("Changed elsewhere") : this.saving ? tr("Saving…") : this.dirty ? tr("Edited") : "";
     const head = h_flex().h(BAR).flex_none().px(8).gap(2).items_center()
       .child(this.tool(t, "vault-back", "arrow-left", tr("Back"), (cx) => this.go(this.back, this.forward, cx), this.back.length > 0))
@@ -1185,9 +1372,16 @@ export default class VaultView extends View {
       .child(h_flex().flex_1().min_w(0).px(8).gap(5).items_center().justify_center().text_size(12.5)
         .when(Boolean(dir), el => el.child(div().flex_none().max_w(260).truncate().text_color(t.dim).child(dir.split("/").join(" / ") + " /")))
         .child(div().min_w(0).truncate().text_color(t.muted).child(noteName(this.file))))
-      .child(this.tool(t, "vault-mode", editing ? "book-open" : "square-pen", editing ? tr("Reading view (⌘E)") : tr("Edit (⌘E)"), (cx) => this.toggleMode(cx)))
+      .child(this.tool(t, "vault-mode", editing ? "book-open" : "square-pen", editing ? tr("Reading view (⌘E)") : tr("Edit (⌘E)"), (cx) => cx.spawn(async (cx) => this.toggleMode(cx))))
+      .when(editing && liveOk(), el => el.child(this.tool(t, "vault-source", "code", this.mode === "live" ? tr("Edit as Markdown") : tr("Live editing"), (cx) => {
+        const mode = this.mode === "live" ? "edit" : "live";
+        store.set("editor", mode);
+        cx.spawn(async (cx) => this.changeMode(mode, cx));
+      }, this.mode === "edit")))
       .child(this.tool(t, "vault-obsidian", "external", tr("Open in Obsidian"), () => this.openInObsidian()));
-    const body = editing
+    const body = this.mode === "live"
+      ? div().id("vault-live").flex_1().min_h(0).w_full().on_size_change((size, cx) => { this.body = size; cx.notify(); })
+      : editing
       ? h_flex().flex_1().min_h(0).w_full().justify_center().child(div().w_full().max_w(804).h_full().flex().flex_col().px(24)
         .child(div().flex_none().px(8).pt(20).pb(8).text_size(28).line_height("38px").font_semibold().child(noteName(this.file)))
         .child(Editor.new(this.editor).font_family(font.font_family).text_size(font.font_size ?? 13).flex_1().min_h(0)))
@@ -1197,12 +1391,12 @@ export default class VaultView extends View {
     return frame()
       .child(head)
       .when(Boolean(this.conflict), el => el.child(h_flex().flex_none().px(12).py(6).gap(8).items_center().bg(t.blocked + "1f").text_size(12)
-        .child(div().flex_1().child(tr("This note changed on disk while you were typing.")))
+        .child(div().flex_1().min_w(0).child(tr("This note changed on disk while you were typing.")))
         .child(this.button(t, "vault-mine", tr("Keep mine"), (cx) => this.keepMine(cx)))
         .child(this.button(t, "vault-theirs", tr("Use the disk version"), () => this.takeDisk()))))
       .when(Boolean(this.message), el => el.child(div().flex_none().px(12).py(4).text_size(12).text_color(t.blocked).child(this.message)))
       .child(body)
-      .child(h_flex().h(24).flex_none().px(12).gap(14).items_center().justify_end().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
+      .child(h_flex().h(STATUS).flex_none().px(12).gap(14).items_center().justify_end().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
         .when(Boolean(state), el => el.child(div().text_color(this.conflict ? t.blocked : t.dim).child(state)))
         .when(Boolean(synced), el => el.child(div().id("vault-sync").cursor_pointer().hover(s => s.text_color(t.foreground))
           .text_color(sync.state === "error" || sync.copies?.length ? t.blocked : t.dim).on_click((_e, cx) => { this.openSettings(cx); cx.notify(); })
@@ -1213,7 +1407,7 @@ export default class VaultView extends View {
   }
 
   right(t) {
-    const v = this.vault, text = this.editor.value(), tab = this.rightTab;
+    const v = this.vault, text = this.noteText(), tab = this.rightTab;
     const pickTab = name => () => { this.rightTab = name; store.set("rightTab", name); };
     const row = (id, label, sub, onClick, dim = false) => v_flex().id(id).flex_none().px(8).py(5).rounded(4).cursor_pointer().hover(s => s.bg(t.hover))
       .on_click((_e, cx) => onClick(cx))

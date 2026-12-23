@@ -1,0 +1,16 @@
+{
+  "name": "vault-live",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "bun build.js", "test": "bun test.js" },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.0.0",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.4"
+  },
+  "devDependencies": { "playwright-core": "^1.50.0" }
+}

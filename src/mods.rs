@@ -1045,6 +1045,16 @@ pub fn send_command_to(copy: u64, command: &str) -> bool {
     })
 }
 
+/// A message from a mod's own page (webview.rs), to that copy even when it has just been
+/// hidden: the page may be handing over the last typing.
+pub fn send_page_message(copy: u64, message: &str) {
+    COMMANDS.with_borrow(|c| {
+        if let Some((_, _, tx)) = c.iter().find(|(id, _, _)| *id == copy) {
+            let _ = tx.try_send(format!("page:{message}"));
+        }
+    });
+}
+
 /// The copies on screen now (`prepare_load` numbers them).
 pub fn set_shown_copies(copies: std::collections::HashSet<u64>) {
     SHOWN_COPIES.with(|s| *s.borrow_mut() = copies);
@@ -1538,9 +1548,14 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             crate::sound::play(a.string(0)?);
             Ok(HostValue::Null)
         })
-        .function("run", |a| {
+        .function("run", move |a| {
             let name = a.string(0)?.to_owned();
-            let args = a.get(1).map(from_host).unwrap_or(Value::Null);
+            let mut args = a.get(1).map(from_host).unwrap_or(Value::Null);
+            // A mod's page is its own: the window finds the pane from the copy.
+            if name.starts_with("page.") {
+                if !args.is_object() { args = json!({}); }
+                args["copy"] = json!(copy);
+            }
             if let Some(command) = crate::commands::find(&name) {
                 crate::commands::validate_args(command, &args).map_err(HostError::new)?;
             }
