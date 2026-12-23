@@ -2,7 +2,10 @@
   "name": "vault-live",
   "private": true,
   "type": "module",
-  "scripts": { "build": "bun build.js", "test": "bun test.js" },
+  "scripts": {
+    "build": "bun build.js",
+    "test": "bun test.js"
+  },
   "dependencies": {
     "@codemirror/autocomplete": "^6.0.0",
     "@codemirror/commands": "^6.11.2",
@@ -12,5 +15,10 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.4"
   },
-  "devDependencies": { "playwright-core": "^1.50.0" }
+  "devDependencies": {
+    "playwright-core": "^1.50.0"
+  },
+  "patchedDependencies": {
+    "@codemirror/view@6.44.4": "patches/@codemirror%2Fview@6.44.4.patch"
+  }
 }

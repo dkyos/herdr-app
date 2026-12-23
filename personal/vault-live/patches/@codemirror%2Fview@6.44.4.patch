@@ -1,0 +1,24 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 5d4bda0b44a4dafa6d2042a336c26e7754124856..4c4e5c5b651f89beeeedc9adad5e348460f8856b 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -4268,6 +4268,7 @@ class DOMReader {
+                 return false;
+             if (tile)
+                 (widgets || (widgets = [])).push(tile);
++            cur = next;
+         }
+         return !(widgets && widgets.some(w => { var _a; return (_a = w.overrideDOMText) === null || _a === void 0 ? void 0 : _a.length; }));
+     }
+diff --git a/dist/index.js b/dist/index.js
+index 23b911f2f108b3655ca3b79e6358ff1fe332c998..74abfbabac6e35c4c7929835080e21f2a53f9f7b 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -4264,6 +4264,7 @@ class DOMReader {
+                 return false;
+             if (tile)
+                 (widgets || (widgets = [])).push(tile);
++            cur = next;
+         }
+         return !(widgets && widgets.some(w => { var _a; return (_a = w.overrideDOMText) === null || _a === void 0 ? void 0 : _a.length; }));
+     }

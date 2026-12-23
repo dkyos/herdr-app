@@ -14,6 +14,7 @@ import { cleanName, freeName, makeFolder, duplicate, trash, move, movedTo, bookm
 import { headings, lineAt, blocks, inlineMarkdown, properties, section, IMAGE, mdTarget, linksIn } from "./parse.js";
 
 const SAVE_MS = 700;
+const STRAY = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uf700-\uf7ff]/;
 const TREE_ROW = 26;
 const RESULTS = 60;
 const REFS = 40;
@@ -620,7 +621,14 @@ export default class VaultView extends View {
   }
 
   edited(cx) {
-    const text = this.noteText();
+    let text = this.noteText();
+    // An arrow pressed while Korean is composed can arrive as a character: never text.
+    if (this.liveText === null && STRAY.test(text) && !STRAY.test(this.disk ?? "")) {
+      const { start } = this.editor.selected_range(), at = start - (text.slice(0, start).match(new RegExp(STRAY, "g"))?.length ?? 0);
+      text = text.replace(new RegExp(STRAY, "g"), "");
+      this.editor.set_value(text);
+      this.editor.set_selected_range({ start: at, end: at });
+    }
     // What the plain editor made of an unedited note (line breaks) isn't an edit.
     if (this.liveText === null && this.untouched === text) return;
     const dirty = text !== this.disk;

@@ -4,9 +4,9 @@
 //
 // Talks to the mod (main.js) in JSON: `send` out, `window.herdrReceive` in. It reads no files:
 // pictures, links and suggestions are asked for.
-import { EditorState, StateField, StateEffect, Annotation, Facet, EditorSelection } from "@codemirror/state";
+import { EditorState, StateField, StateEffect, Annotation, Facet, EditorSelection, Text } from "@codemirror/state";
 import { EditorView, ViewPlugin, Decoration, WidgetType, keymap, drawSelection, dropCursor, placeholder } from "@codemirror/view";
-import { history, historyKeymap, defaultKeymap, indentWithTab, undo, redo } from "@codemirror/commands";
+import { history, historyKeymap, defaultKeymap, indentWithTab, undo, redo, cursorCharLeft, cursorCharRight, cursorLineUp, cursorLineDown } from "@codemirror/commands";
 import { markdown, markdownKeymap, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree, ensureSyntaxTree } from "@codemirror/language";
 import { search, searchKeymap, highlightSelectionMatches } from "@codemirror/search";
@@ -257,7 +257,7 @@ class Table extends WidgetType {
     if (view.state.readOnly) return;
     td.contentEditable = "plaintext-only";
     td.spellcheck = false;
-    const shown = () => td.innerText.replace(/\n$/, "");
+    const shown = () => td.innerText.replace(/\n$/, "").replace(STRAY, "");
     const commit = () => {
       if (td.composing) return;
       const { row, cell, c } = wrap.widget.cell(td.at);
@@ -284,6 +284,7 @@ class Table extends WidgetType {
     td.addEventListener("compositionstart", () => { td.composing = true; });
     td.addEventListener("compositionend", () => { td.composing = false; commit(); });
     td.addEventListener("input", commit);
+    td.addEventListener("beforeinput", e => { if (e.inputType === "insertText" && e.data && !e.data.replace(STRAY, "")) e.preventDefault(); });
     td.addEventListener("mousedown", e => {
       const link = e.target.closest?.(".link");
       if (link && document.activeElement !== td) { e.preventDefault(); followElement(link, e.metaKey); }
@@ -658,7 +659,46 @@ function open(m) {
   if (view.hasFocus) view.dispatch({ effects: setFocused.of(true) });
 }
 
+// ── Keys that arrive as text ────────────────────────────────────────────────
+
+// An arrow or Backspace pressed while Korean is being composed can come from the input method as
+// a character (↑ is U+001E), drawn as a crossed box and saved in the note. It is never text: it is
+// left out, and an arrow still moves the cursor.
+const STRAY = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uf700-\uf7ff]/g;
+const ARROWS = { "\x1c": cursorCharLeft, "\x1d": cursorCharRight, "\x1e": cursorLineUp, "\x1f": cursorLineDown,
+  "\uf702": cursorCharLeft, "\uf703": cursorCharRight, "\uf700": cursorLineUp, "\uf701": cursorLineDown };
+
+function strayKey(keys) {
+  const move = ARROWS[keys.at(-1)], before = view.state.selection.main.head;
+  // Unless the key itself moved the cursor as well.
+  if (move) setTimeout(() => { if (view.hasFocus && view.state.selection.main.head === before) move(view); }, 20);
+}
+
+const noStrayKeys = [
+  EditorView.domEventHandlers({ beforeinput(e) {
+    if (e.inputType !== "insertText" || !e.data || e.data.replace(STRAY, "")) return false;
+    e.preventDefault();
+    strayKey(e.data);
+    return true;
+  } }),
+  // Some come with the composed text, or as a change that can't be stopped before it is made.
+  EditorState.transactionFilter.of(tr => {
+    if (!tr.docChanged || !tr.isUserEvent("input.type")) return tr;
+    const changes = [], head = tr.newSelection.main.head;
+    let keys = "", ahead = 0;
+    tr.changes.iterChanges((from, to, at, _end, insert) => {
+      const text = insert.toString(), found = text.match(STRAY);
+      if (found) { keys += found.join(""); ahead += text.slice(0, Math.max(0, head - at)).match(STRAY)?.length ?? 0; }
+      changes.push({ from, to, insert: found ? Text.of(text.replace(STRAY, "").split("\n")) : insert });
+    });
+    if (!keys) return tr;
+    setTimeout(() => strayKey(keys));
+    return { changes, selection: { anchor: head - ahead }, effects: tr.effects, userEvent: "input.type", scrollIntoView: true };
+  }),
+];
+
 const extensions = m => [
+  noStrayKeys,
   drawing, note.of({ title: m.title, embed: false }), history(), drawSelection(), dropCursor(), clicks,
   search({ top: true }), highlightSelectionMatches(), placeholder(words.empty), autocompletion({ override: [suggest], icons: false }),
   EditorState.allowMultipleSelections.of(true),

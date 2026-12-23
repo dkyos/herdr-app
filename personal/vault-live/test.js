@@ -71,6 +71,31 @@ const tests = {
     await p.open("제목\n===\n\n제목 둘\n---\n");
     assert.equal(await p.locator(".h1").count() > 0 && await p.locator(".h2").count() > 0, true);
   },
+  async "a key that arrives as text isn't text, and an arrow still moves"(p) {
+    const cdp = await p.context().newCDPSession(p);
+    const text = "하나\n\n글\n- 둘\n- 셋\n";
+    await p.open(text, { focus: true, at: text.length - 1 });
+    const head = () => p.evaluate(() => { const l = getSelection().focusNode.parentElement.closest(".cm-line"); return [...document.querySelectorAll(".cm-line")].indexOf(l); });
+    assert.equal(await head(), 4);
+    await cdp.send("Input.insertText", { text: "\x1e" }); await p.waitForTimeout(80);
+    assert.equal(await head(), 3);
+    await cdp.send("Input.imeSetComposition", { text: "하", selectionStart: 1, selectionEnd: 1 });
+    await cdp.send("Input.insertText", { text: "한\x1e" }); await p.waitForTimeout(80);
+    assert.equal(await head(), 2);
+    await cdp.send("Input.insertText", { text: "\x7f" }); await p.waitForTimeout(80);
+    await p.keyboard.press("End"); await p.keyboard.type("!");
+    const got = await p.text();
+    assert.equal(/[\x00-\x08\x0e-\x1f\x7f]/.test(got), false);
+    assert.equal(got, "하나\n\n글!\n- 둘한\n- 셋\n");
+    assert.equal((await p.shown()).includes("\x1e"), false);
+    // Notes that hold one already keep it.
+    await p.open("a\x1eb\n", { focus: true, at: 0 }); await p.keyboard.type("x");
+    assert.equal(await p.text(), "xa\x1eb\n");
+    await p.open("앞\n\n| 가 |\n|---|\n| 나 |\n");
+    await p.locator("td").first().click(); await p.keyboard.press("End");
+    await cdp.send("Input.insertText", { text: "\x1e" }); await p.keyboard.type("다");
+    assert.equal(await p.text(), "앞\n\n| 가 |\n|---|\n| 나다 |\n");
+  },
   async "a cell's keys, also with Korean input on"(p) {
     const text = "앞\n\n| 이름 | 값 |\n|---|---|\n| 하나 둘 | 1 |\n";
     await p.open(text);
