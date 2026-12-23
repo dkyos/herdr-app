@@ -532,6 +532,8 @@
     "Changed on two Macs. The one not kept goes to the Trash.": "두 Mac에서 함께 바뀌었습니다. 남기지 않는 쪽은 휴지통으로 갑니다.",
     "Keep the original": "원본 유지",
     "Use this copy": "이 사본 사용",
-    "{n} sync conflicts": "동기화 충돌 {n}개"
+    "{n} sync conflicts": "동기화 충돌 {n}개",
+    "{n} files stay on this Mac: they hold a token or password": "파일 {n}개는 이 Mac에만 둡니다: 토큰이나 비밀번호가 들어 있습니다",
+    "Take it out of the note and the note syncs.": "노트에서 지우면 동기화됩니다."
   }
 }

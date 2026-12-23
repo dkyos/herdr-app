@@ -156,6 +156,28 @@ class SyncTest(unittest.TestCase):
         self.pair(n="1\n")
         self.assertEqual(self.b.files(), [".obsidian/app.json", "n.md"])
 
+    def test_tokens_stay_here(self):
+        token = "ghp_" + "a1B2" * 9
+        self.a.put("비밀 [1].md", "키: %s\n" % token)
+        self.a.put("pw.md", "비밀번호: hunter22\n")
+        self.a.put("talk.md", "비밀번호를 바꾸자. password reset\n")
+        self.a.put("n.md", "1\n")
+        s = self.ok(self.a.setup())
+        self.assertEqual(s["held"], ["pw.md", "비밀 [1].md"])
+        self.ok(self.b.setup())
+        self.assertEqual(self.b.files(), ["n.md", "talk.md"])
+        # One that was synced before keeps its clean version there, and the token here.
+        self.a.put("n.md", token)
+        self.a.put("new.md", "x\n")
+        self.assertIn("n.md", self.ok(self.a.do("run"))["held"])
+        self.ok(self.b.do("run"))
+        self.assertEqual((self.a.get("n.md"), self.b.get("n.md"), self.b.get("new.md")), (token, "1\n", "x\n"))
+        self.assertNotEqual(subprocess.call(["git", "-C", self.a.remote, "grep", "-q", "ghp_", "main"]), 0)
+        self.a.put("n.md", "clean\n")
+        self.a.do("run")
+        self.ok(self.b.do("run"))
+        self.assertEqual(self.b.get("n.md"), "clean\n")
+
     def test_a_large_deletion_waits(self):
         for i in range(40):
             self.a.put("m/%d.md" % i, "%d\n" % i)

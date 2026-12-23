@@ -899,6 +899,11 @@ export default class VaultView extends View {
         on => this.syncSet(["set", "--enabled", on ? "1" : "0"]))),
       row(tr("How often"), null, choice("sync-minutes", s.minutes, [3, 10, 30].map(n => [n, tr("{n} min", { n })]),
         n => this.syncSet(["set", "--minutes", String(n)]))),
+      ...((s.held ?? []).length && !other ? [v_flex().py(9).gap(3).border_b(1).border_color(t.border)
+        .child(div().text_size(13).child(tr("{n} files stay on this Mac: they hold a token or password", { n: s.held.length })))
+        .child(div().text_size(11.5).text_color(t.dim).child(tr("Take it out of the note and the note syncs.")))
+        .children(s.held.slice(0, 40).map((rel, i) => div().id(`held-${i}`).truncate().text_size(12).text_color(t.muted).cursor_pointer()
+          .hover(x => x.text_color(t.foreground)).on_click((_e, cx) => cx.spawn(async (cx) => this.openNote(rel, cx))).child(rel)))] : []),
       // Changed on two Macs at the same place: both are kept until one is chosen.
       ...(other ? [] : s.copies ?? []).map((rel, i) => row(noteName(rel), tr("Changed on two Macs. The one not kept goes to the Trash."), h_flex().flex_none().gap(4)
         .child(this.button(t, `copy-open-${i}`, tr("Open"), (cx) => cx.spawn(async (cx) => this.openNote(rel, cx))))

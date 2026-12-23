@@ -12,7 +12,7 @@
 Every command prints one JSON object. Nothing is ever force-pushed or reset. When a note changed
 on two Macs, changes to different lines are merged; otherwise this Mac's note keeps its name and
 the other is saved beside it as "<name> (sync conflict <time>)". What `resolve` puts away goes to
-the Trash. Runs while Herdr is open: a launchd job would need its own access to ~/Documents.
+the Trash. A file holding a token or a password is never uploaded. Runs while Herdr is open: a launchd job would need its own access to ~/Documents.
 """
 import argparse
 import fcntl
@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 
 HOME = os.path.expanduser("~")
 DATA = os.path.join(os.environ.get("HERDR_APP_HOME") or os.path.join(HOME, ".config/herdr-app"), "data/vault-sync")
@@ -51,6 +52,23 @@ id_ed25519*
 .netrc
 .npmrc
 """
+
+
+# A file with one of these never leaves this Mac: a token stays in a repository's history.
+SECRET = re.compile(rb"""(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}
+|(?:AKIA|ASIA)[0-9A-Z]{16}
+|\bsk-[A-Za-z0-9_-]{24,}
+|xox[abeprs]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/(?:services|workflows)/T[A-Z0-9]+/
+|AIza[0-9A-Za-z_-]{35}|GOCSPX-[A-Za-z0-9_-]{20,}
+|\b(?:ntn_|secret_)[A-Za-z0-9]{30,}
+|\b(?:hf_|npm_|glpat-|pplx-|gsk_)[A-Za-z0-9_-]{20,}
+|BEGIN\ [A-Z\ ]*PRIVATE\ KEY
+|\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}
+|://[^/\s:@]+:[^/\s:@]{6,}@
+|\bBearer\s+[A-Za-z0-9._~+/-]{24,}
+|(?i:(?:api|access|secret|auth)[_-]?(?:key|token|secret))["']?\s*[:=]\s*["']?[A-Za-z0-9_/+.-]{20,}
+|(?i:password|passwd|pwd|\xeb\xb9\x84\xeb\xb0\x80\xeb\xb2\x88\xed\x98\xb8|\xed\x8c\xa8\xec\x8a\xa4\xec\x9b\x8c\xeb\x93\x9c)["']?[ \t]*[:=][ \t]*["']?[^\s"']{6,}
+""", re.X)
 
 
 class SyncError(Exception):
@@ -89,6 +107,7 @@ def is_local(repo):  # A folder instead of GitHub: for the tests.
 class Vault:
     def __init__(self, root):
         self.root = os.path.realpath(root)
+        self.held = []
         if not os.path.isdir(self.root):
             raise SyncError("no-vault", "The vault folder isn't there: " + root)
         if self.root in (os.path.realpath(HOME), "/"):
@@ -153,9 +172,37 @@ class Vault:
                     newest = max(newest, st.st_mtime)
         return {"files": count, "bytes": size, "big": big, "nested": nested, "newest": newest}
 
+    def secrets(self):
+        """Files with something like a token or password in them. Read again only when changed."""
+        old, new, held = read("secrets.json", {}), {}, []
+        for folder, dirs, files in os.walk(self.root):
+            if folder != self.root and (".git" in dirs or ".git" in files):
+                dirs[:] = []
+                continue
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for name in files:
+                path = os.path.join(folder, name)
+                try:
+                    st = os.lstat(path)
+                    if not os.path.isfile(path) or os.path.islink(path) or st.st_size > MAX_FILE:
+                        continue
+                    key = [st.st_size, st.st_mtime_ns, len(SECRET.pattern)]
+                    seen = old.get(path)
+                    if not seen or seen[0] != key:
+                        with open(path, "rb") as f:
+                            data = f.read()
+                        seen = [key, b"\0" not in data[:8192] and bool(SECRET.search(data))]
+                except OSError as e:
+                    raise SyncError("other", "Can't read %s: %s" % (name, e.strerror))
+                new[path] = seen
+                if seen[1]:
+                    held.append(unicodedata.normalize("NFC", os.path.relpath(path, self.root)))
+        write("secrets.json", new)
+        return sorted(held)
+
     def exclude(self, found):
         quote = lambda p: "/" + re.sub(r"([\\*?\[\] ])", r"\\\1", p)
-        text = EXCLUDE + "".join(quote(p) + "\n" for p in found["big"]) + "".join(quote(p) + "/\n" for p in found["nested"])
+        text = EXCLUDE + "".join(quote(p) + "\n" for p in found["big"] + self.held) + "".join(quote(p) + "/\n" for p in found["nested"])
         path = self.path(".git/info/exclude")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
@@ -168,6 +215,10 @@ class Vault:
 
     def commit(self, allow_delete):
         self.git("add", "-A")
+        # A synced note that has a token now: its last clean version stays in the repository.
+        changed = set(self.names("diff", "--cached", "--name-only", "--no-renames", "-z")) & set(self.held)
+        for rel in changed:
+            self.git("reset", "-q", "--", ":(literal)" + rel)
         gone = len(self.names("diff", "--cached", "--name-only", "--diff-filter=D", "--no-renames", "-z"))
         if gone and not allow_delete:
             before = len(self.names("ls-tree", "-r", "--name-only", "-z", "HEAD")) if self.has("HEAD") else 0
@@ -238,6 +289,7 @@ class Vault:
         lock = self.path(".git/index.lock")
         if os.path.exists(lock) and time.time() - os.path.getmtime(lock) > 900:
             os.unlink(lock)  # Left by a git that was stopped; no sync of ours is running.
+        self.held = self.secrets()
         self.exclude(self.scan())
         if self.merging():
             self.settle()
@@ -298,7 +350,7 @@ def full_name(repo):
 def status(**extra):
     config, last = read("config.json", {}), read("status.json", {})
     out = {"configured": bool(config.get("repo")), "enabled": bool(config.get("enabled")), "minutes": config.get("minutes", 3),
-           "vault": config.get("vault"), "repo": config.get("repo"), "state": "off", "at": None, "error": None, "copies": []}
+           "vault": config.get("vault"), "repo": config.get("repo"), "state": "off", "at": None, "error": None, "copies": [], "held": []}
     out.update(last)
     out.update(extra)
     return out
@@ -306,7 +358,7 @@ def status(**extra):
 
 def record(state, **more):
     old = read("status.json", {})
-    new = {"state": state, "at": old.get("at"), "tried": time.time(), "error": None, "message": None, "copies": old.get("copies", [])}
+    new = {"state": state, "at": old.get("at"), "tried": time.time(), "error": None, "message": None, "copies": old.get("copies", []), "held": old.get("held", [])}
     new.update(more)
     write("status.json", new)
 
@@ -319,7 +371,7 @@ def do_sync(config, allow_delete=False):
             must_be_private(config["repo"])
             write("config.json", dict(config, checked=time.time()))
         vault.sync(allow_delete)
-        record("ok", at=time.time(), copies=vault.copies())
+        record("ok", at=time.time(), copies=vault.copies(), held=vault.held)
     except SyncError as e:
         record("waiting" if e.code in ("busy", "offline") else "error", error=e.code, message=str(e), count=getattr(e, "count", None))
 
@@ -409,6 +461,7 @@ def main():
         if args.command == "preview":
             found = Vault(args.vault).scan()
             found.pop("newest")
+            found["held"] = Vault(args.vault).secrets()
             print(json.dumps(found, ensure_ascii=False))
             return
         if args.command == "status":
