@@ -89,6 +89,33 @@ export function mdTarget(dest) {
   return target ? { target, heading, relative: true } : null;
 }
 
+// The text with its links' targets changed: `change(link)` answers the new target, or nothing to
+// leave a link alone. Everything else, a link's heading and shown name too, stays as it is.
+export function relink(text, change) {
+  return [...lines(text)].map(({ line, code }) => {
+    if (code) return line;
+    const plain = blankCode(line), edits = [];
+    for (const m of plain.matchAll(WIKI)) {
+      const raw = m[2], end = raw.search(/\\?\||#/), part = end < 0 ? raw : raw.slice(0, end), to = change(splitLink(raw));
+      if (to != null && part.trim()) edits.push([m.index + m[1].length + 2 + part.search(/\S/), part.trim().length, to]);
+    }
+    for (const m of plain.matchAll(MDLINK)) {
+      const dest = m[3], link = mdTarget(dest), to = link && change(link);
+      if (to == null) continue;
+      const lt = dest.startsWith("<") ? 1 : 0, hash = dest.indexOf("#");
+      const end = hash >= 0 ? hash : dest.length - (dest.endsWith(">") ? 1 : 0);
+      edits.push([m.index + m[0].length - 1 - dest.length + lt, end - lt, to.replace(/[ %()#<>|]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)]);
+    }
+    let out = "", at = 0;
+    for (const [from, length, to] of edits.sort((a, b) => a[0] - b[0])) {
+      if (from < at) continue;
+      out += line.slice(at, from) + to;
+      at = from + length;
+    }
+    return out + line.slice(at);
+  }).join("\n");
+}
+
 // Headings outside code: [{level, text, at}] (at: UTF-16 offset of the line).
 export function headings(text) {
   const out = [];

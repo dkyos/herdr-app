@@ -51,6 +51,40 @@ const tests = {
     await p.keyboard.type(" **"); await word(["ㄷ", "다"]); await p.keyboard.type("**");
     assert.equal(await p.text(), "**굵게** 글한글\n- 항목\n- 나 **다**\n");
   },
+  async "a list starts at the space, also right under text"(p) {
+    for (const [before, typed, shown, li] of [
+      ["", "- ", "• ", 1], ["글\n\n", "- ", "글\n\n• ", 1], ["글\n", "- ", "글\n• ", 1], ["글\n", "* ", "글\n• ", 1], ["글\n", "+ ", "글\n• ", 1],
+      ["글\n", "1. ", "글\n1. ", 1], ["> 글\n", "> - ", null, 1], ["- 하나\n", "\t- ", "• 하나\n\t• ", 2],
+      ["글\n", "-", "글\n-", 1], ["글\n", "---", null, 0], ["글\n", "-5", "글\n-5", 0], ["글\n", "2026.", "글\n2026.", 0],
+    ]) {
+      await p.open(before, { focus: true, at: before.length });
+      await p.keyboard.type(typed); await p.waitForTimeout(30);
+      const text = await p.text(), at = JSON.stringify(before + typed);
+      assert.equal(text.startsWith(before) && text.endsWith(typed.trimStart()), true, at);
+      if (shown !== null) assert.equal(await p.shown(), shown, at);
+      assert.equal(await p.locator(".li").count(), li, at);
+      assert.equal(await p.locator(".h").count(), typed === "---" ? 1 : 0, at);
+    }
+    await p.open("글\n", { focus: true, at: 2 });
+    await p.keyboard.type("- 하나"); await p.keyboard.press("Enter"); await p.keyboard.type("둘"); await p.keyboard.press("Enter"); await p.keyboard.press("Enter"); await p.keyboard.type("끝");
+    assert.equal(await p.text(), "글\n- 하나\n- 둘\n끝");
+    await p.open("제목\n===\n\n제목 둘\n---\n");
+    assert.equal(await p.locator(".h1").count() > 0 && await p.locator(".h2").count() > 0, true);
+  },
+  async "a cell's keys, also with Korean input on"(p) {
+    const text = "앞\n\n| 이름 | 값 |\n|---|---|\n| 하나 둘 | 1 |\n";
+    await p.open(text);
+    const td = p.locator("td").first();
+    await td.click();
+    await p.keyboard.press("Home"); await p.keyboard.type("a"); await p.keyboard.press("End"); await p.keyboard.type("z");
+    assert.equal(await p.text(), text.replace("하나 둘", "a하나 둘z"));
+    await td.evaluate(d => d.dispatchEvent(new KeyboardEvent("keydown", { key: "ㅋ", code: "KeyZ", metaKey: true, bubbles: true, cancelable: true })));
+    assert.notEqual(await p.text(), text.replace("하나 둘", "a하나 둘z"));
+    await p.evaluate(() => { window.got = []; });
+    await td.click();
+    await td.evaluate(d => d.dispatchEvent(new KeyboardEvent("keydown", { key: "ㄷ", code: "KeyE", metaKey: true, bubbles: true, cancelable: true })));
+    assert.deepEqual((await p.got("key")).map(m => m.key), ["cmd-e"]);
+  },
   async "a list goes on, and a checkbox ticks"(p) {
     await p.open("- [ ] 할 일\n- [x] 한 일\n");
     await p.locator(".check").first().click();

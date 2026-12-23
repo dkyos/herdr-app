@@ -14,6 +14,8 @@ import { autocompletion, completionKeymap } from "@codemirror/autocomplete";
 import { obsidian, shownPart, cells, structures } from "./syntax.js";
 
 const send = message => window.webkit?.messageHandlers?.herdr?.postMessage(JSON.stringify(message));
+// A press here also closes what the app has open beside the page.
+addEventListener("pointerdown", () => send({ t: "press" }), true);
 const words = { properties: "Properties", missing: "“{name}” isn't in the vault", source: "Edit as Markdown", row: "Add a row", empty: "Write something…" };
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
@@ -325,7 +327,8 @@ class Table extends WidgetType {
       } else if (e.key === "ArrowDown") { if (!go(r + 1, c)) leave(true); }
       else if (e.key === "ArrowUp") { if (!go(r - 1, c)) leave(false); }
       else if (e.key === "Escape") leave(true);
-      else if (mod && e.key.toLowerCase() === "z") { commit(); td.blur(); (e.shiftKey ? redo : undo)(view); }
+      else if (mod && letter(e) === "z") { commit(); td.blur(); (e.shiftKey ? redo : undo)(view); }
+      else if ((e.key === "Home" || e.key === "End") && !mod && !e.altKey) getSelection().modify(e.shiftKey ? "extend" : "move", e.key === "Home" ? "backward" : "forward", "lineboundary");
       else { appKey(e); return; }
       e.preventDefault();
     });
@@ -563,9 +566,12 @@ const clicks = EditorView.domEventHandlers({
 });
 
 // Keys the app acts on, which it doesn't get while the page has the keyboard.
+// The Latin letter of a shortcut: with Korean input on, `key` is "ㅋ" where the shortcut is Z.
+const letter = e => /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : /^Key([A-Z])$/.exec(e.code)?.[1].toLowerCase() ?? e.key;
+
 function appKey(e) {
   if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
-  const k = e.key.toLowerCase();
+  const k = letter(e);
   if (k === "x") { document.execCommand("cut"); e.preventDefault(); return true; }
   if (!["o", "e", "s"].includes(k)) return false;
   e.preventDefault();

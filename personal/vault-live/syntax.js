@@ -17,7 +17,13 @@ const wiki = (name, before, open) => ({
 const MARK = { resolve: "Highlight", mark: "HighlightMark" };
 const TAG = /^#[\p{L}\p{N}_/-]*[\p{L}_][\p{L}\p{N}_/-]*/u;
 
+// A list mark with nothing after it yet, right under a line of text. Markdown itself takes "-"
+// there as an underline that makes the line above a heading, and the others as plain text;
+// Obsidian starts the list as soon as the space is typed.
+const NEW_ITEM = /^(?:-|[-*+][ \t]+|\d{1,9}[.)][ \t]+)$/;
+
 export const obsidian = [
+  { parseBlock: [{ name: "NewItem", endLeaf: (cx, line) => NEW_ITEM.test(line.text.slice(line.pos)) }] },
   wiki("WikiLink", "Link", "[["),
   wiki("WikiEmbed", "Image", "![["),
   {

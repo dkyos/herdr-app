@@ -27,6 +27,7 @@ export class Vault {
   constructor(root) {
     this.root = root.replace(/\/+$/, "");
     this.files = new Set();   // every file, vault-relative
+    this.dirs = new Set();    // every folder, empty ones too
     this.out = new Map();     // note → its links [{target, heading, alias, embed, line, relative}]
     this.alias = new Map();   // key(alias) → [note]
     this.byName = new Map();  // key(basename without .md for notes, with extension otherwise) → [file]
@@ -43,9 +44,12 @@ export class Vault {
   async scan() {
     try {
       this.stage = "find";
-      const found = await exec("/usr/bin/find", [".", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune", "-o", "-type", "f", "-print0"], { cwd: this.root, timeout: 60000 });
+      const find = type => exec("/usr/bin/find", [".", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune", "-o", "-type", type, "-print0"], { cwd: this.root, timeout: 60000 });
+      const names = out => new Set(out.stdout.split("\0").filter(Boolean).map(p => p.replace(/^\.\//, "").normalize("NFC")));
+      const [found, folders] = await Promise.all([find("f"), find("d")]);
       if (found.code !== 0 && !found.stdout) throw new Error(found.stderr.trim() || `find failed (${found.code})`);
-      this.files = new Set(found.stdout.split("\0").filter(Boolean).map(p => p.replace(/^\.\//, "").normalize("NFC")));
+      this.files = names(found);
+      this.dirs = names(folders);
       this.byName = new Map();
       for (const f of this.files) this.name(f, true);
       this.stage = "links";
@@ -93,9 +97,10 @@ export class Vault {
     }));
   }
 
-  // Notes with `q` in their text: [{rel, lines: [{n, text}]}], three lines a note at most.
-  async search(q) {
-    const top = (await fs.readdir(this.root).catch(() => [])).filter(n => !n.startsWith(".") && !SKIP.has(n));
+  // Notes with `q` in their text (in one folder, if given): [{rel, lines: [{n, text}]}], three
+  // lines a note at most.
+  async search(q, dir = "") {
+    const top = dir ? [dir] : (await fs.readdir(this.root).catch(() => [])).filter(n => !n.startsWith(".") && !SKIP.has(n));
     if (!top.length) return [];
     const { stdout } = await exec("/usr/bin/grep", ["-rniF", "-m", "3", "--null", "--include=*.md", "--exclude-dir=.*", "--exclude-dir=node_modules", "-e", q, "--", ...top], { cwd: this.root, timeout: 30000 });
     const found = new Map();
@@ -135,14 +140,25 @@ export class Vault {
       const text = isNote(rel) ? await readNote(abs) : null;
       const exists = text !== null || (!isNote(rel) && (await exec("/bin/test", ["-f", abs]).catch(() => ({ code: 1 }))).code === 0);
       if (!exists) {
+        if ((await exec("/bin/test", ["-d", abs]).catch(() => ({ code: 1 }))).code === 0) {
+          if (this.dirs.has(rel)) continue;
+          await this.scan(); // A new folder may have come with files in it.
+          return true;
+        }
         // A folder that went away takes its files with it.
-        const gone = [...this.files].filter(f => f === rel || f.startsWith(rel + "/"));
+        const inside = f => f === rel || f.startsWith(rel + "/");
+        const gone = [...this.files].filter(inside), folders = [...this.dirs].filter(inside);
+        for (const d of folders) this.dirs.delete(d);
+        if (folders.length) changed = true;
         if (!gone.length) continue;
         for (const f of gone) { this.files.delete(f); this.out.delete(f); this.name(f, false); this.setAliases(f, []); }
         changed = true;
         continue;
       }
-      if (!this.files.has(rel)) { this.files.add(rel); this.name(rel, true); changed = true; }
+      if (!this.files.has(rel)) {
+        this.files.add(rel); this.name(rel, true); changed = true;
+        for (let d = dirOf(rel); d; d = dirOf(d)) this.dirs.add(d);
+      }
       if (text !== null) {
         const links = linksIn(text);
         if (JSON.stringify(links) !== JSON.stringify(this.out.get(rel) ?? [])) {
