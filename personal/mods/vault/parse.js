@@ -3,8 +3,9 @@
 // no host calls, so the index and the view share them.
 
 const WIKI = /(!?)\[\[([^\]\n]+?)\]\]/g;
-const MDLINK = /(!?)\[([^\]\n]*)\]\(([^)\s]+)\)/g;
-const FENCE = /^\s{0,3}(```|~~~)/;
+// Its path may be in <>, have (parentheses), and be followed by a "title".
+const MDLINK = /(!?)\[([^\]\n]*)\]\((<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/g;
+const FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 
 // "folder/Note#Heading|Shown" → {target: "folder/Note", heading: "Heading", alias: "Shown"}.
 export function splitLink(raw) {
@@ -51,11 +52,13 @@ export function aliases(text) {
 
 // Each line, with its UTF-16 start offset and whether it is inside a fenced code block.
 function* lines(text) {
-  let at = 0, fenced = false;
+  let at = 0, open = null;
   for (const line of text.split("\n")) {
-    const fence = FENCE.test(line);
-    yield { line, at, code: fenced || fence };
-    if (fence) fenced = !fenced;
+    const was = open, [, marks, rest] = FENCE.exec(line.replace(/\r$/, "")) ?? [];
+    // Closed by the same marks, as many at least, and nothing after them.
+    if (open) { if (marks && marks[0] === open[0] && marks.length >= open.length && !rest.trim()) open = null; }
+    else if (marks && !(marks[0] === "`" && rest.includes("`"))) open = marks;
+    yield { line, at, code: Boolean(was || open) };
     at += line.length + 1;
   }
 }
@@ -104,7 +107,7 @@ export function relink(text, change) {
       if (to == null) continue;
       const lt = dest.startsWith("<") ? 1 : 0, hash = dest.indexOf("#");
       const end = hash >= 0 ? hash : dest.length - (dest.endsWith(">") ? 1 : 0);
-      edits.push([m.index + m[0].length - 1 - dest.length + lt, end - lt, to.replace(/[ %()#<>|]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)]);
+      edits.push([m.index + m[1].length + m[2].length + 3 + lt, end - lt, to.replace(/[ %()#<>|]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)]);
     }
     let out = "", at = 0;
     for (const [from, length, to] of edits.sort((a, b) => a[0] - b[0])) {
@@ -166,7 +169,7 @@ export function properties(text) {
 
 const CALLOUT = /^\s{0,3}>\s*\[!([\w-]+)\]([+-]?)\s*(.*)$/;
 const WIKI_EMBED = /^\s*!\[\[([^\]\n]+?)\]\]\s*$/;
-const MD_IMAGE = /^\s*!\[([^\]\n]*)\]\(<?([^)>]+?)>?\)\s*$/;
+const MD_IMAGE = /^\s*!\[([^\]\n]*)\]\((<[^<>]*>|(?:[^()<>]|\([^()]*\))+?)(?:\s+(?:"[^"]*"|'[^']*'))?\)\s*$/;
 export const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i;
 
 // The note as the reading view draws it, block by block:

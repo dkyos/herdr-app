@@ -15,11 +15,11 @@ async function sh(command, args) {
 }
 export const exists = async (vault, rel) => (await exec("/bin/test", ["-e", vault.abs(rel)])).code === 0;
 
-// A name as typed, or null when Obsidian couldn't use it: a path, a hidden file, or (in a note's
-// name) what would break the links to it.
-export function cleanName(name, note) {
+// A name as typed, or null when Obsidian couldn't use it: a path, a hidden file, or what would
+// break the links to it (or, for a folder, to what is in it).
+export function cleanName(name) {
   const s = name.trim().normalize("NFC");
-  return !s || s.startsWith(".") || /[\\/:\x00-\x1f]/.test(s) || (note && /[#^[\]|]/.test(s)) ? null : s;
+  return !s || s.startsWith(".") || /[\\/:\x00-\x1f]/.test(s) || /[#^[\]|]/.test(s) ? null : s;
 }
 
 // "Name", else "Name 1", "Name 2"…: the first that isn't there yet.
@@ -68,8 +68,8 @@ function targetFor(vault, link, source, to) {
   const ext = !isNote(to) || /\.md$/i.test(link.target);
   const cut = s => ext ? s : s.replace(/\.md$/i, "");
   if (link.relative) return cut(relative(dirOf(source), to));
-  const name = cut(baseOf(to));
-  return vault.resolve({ target: name }, source) === to ? name : cut(to);
+  // "/" in front: the one at the top, where one of the same name is nearer.
+  return [cut(baseOf(to)), cut(to), `/${cut(to)}`, `/${to}`].find(target => vault.resolve({ target }, source) === to) ?? cut(to);
 }
 
 // Renames or moves a file or folder. Answers {notes, failed}: notes whose links were changed, and

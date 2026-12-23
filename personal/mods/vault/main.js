@@ -102,11 +102,12 @@ export default class VaultView extends View {
     this.editor = null;
     this.disk = null;       // the text the open note was read or saved as
     this.dirty = false;
-    this.saving = false;
-    this.conflict = null;   // {disk}: changed elsewhere while there was unsaved typing
+    this.saving = null;     // the write to disk that is under way
+    this.indexing = null;   // and the index taking in what was written
+    this.conflict = null;   // {disk, error}: changed (disk: null, gone) elsewhere while there was unsaved typing, or not writable
     this.seq = 0;
     this.liveText = null;   // the note's text while it is edited live, else the editor has it
-    this.page = { open: false, ready: false, rev: 0, n: 0, flushes: new Map(), placed: "", setup: "" };
+    this.page = { open: false, ready: false, rev: 0, n: 0, key: Math.random().toString(36).slice(2), flushes: new Map(), placed: "", setup: "" };
     this.mode = this.startMode();
     this.side = store.get("side", null);     // null until Obsidian's own layout is read
     this.leftOpen = store.get("leftOpen", true);
@@ -186,9 +187,13 @@ export default class VaultView extends View {
   async close() {
     this.watching?.cancel();
     if (this.page.open) run("page.close");
-    if (this.dirty && !this.conflict && this.file && this.editor) {
-      await writeTextFile(this.vault.abs(this.file), this.noteText(), this.disk).catch(() => {});
-    }
+    await this.saving;
+    if (!this.dirty || !this.file || !this.editor) return;
+    const text = this.noteText(), abs = this.vault.abs(this.file);
+    if (!this.conflict && await writeTextFile(abs, text, this.disk).then(() => true, () => false)) return;
+    // Nobody is left to choose: what was typed goes beside the note.
+    const stamp = formatDate("YYYY-MM-DD HHmm", new Date()) + String(new Date().getSeconds()).padStart(2, "0");
+    await writeTextFile(abs.replace(/\.md$/i, ` (unsaved ${stamp}).md`), text, null).catch(() => {});
   }
 
   // ── The vault ──────────────────────────────────────────────────────────────
@@ -198,6 +203,7 @@ export default class VaultView extends View {
     const vault = this.vault = new Vault(root);
     if (!this.given) store.set("vault", root);
     this.loaded = false;
+    this.settings = this.dailySettings = null;
     this.fields = null;
     this.tree = null;
     cx.spawn(async (cx) => {
@@ -205,10 +211,12 @@ export default class VaultView extends View {
         await vault.scan();
         if (this.vault !== vault) return;
         cx.notify();
-        this.settings = await readJson(`${root}/.obsidian/app.json`) ?? {};
-        this.marks = await bookmarks(vault);
-        this.dailySettings = await readJson(`${root}/.obsidian/daily-notes.json`) ?? {};
-        await this.obsidianLayout(root);
+        const [app, marks, daily, layout] = await Promise.all([readJson(`${root}/.obsidian/app.json`), bookmarks(vault), readJson(`${root}/.obsidian/daily-notes.json`), readJson(`${root}/.obsidian/workspace.json`)]);
+        if (this.vault !== vault) return;
+        this.settings = app ?? {};
+        this.marks = marks;
+        this.dailySettings = daily ?? {};
+        this.obsidianLayout(layout ?? {});
         const saved = store.get(`tabs:${root}`, null), last = (this.given && props()?.note) || store.get(`last:${root}`, null); // `note`: opened with the tab
         this.tabs = (saved?.list ?? [last]).filter(r => r && vault.files.has(r));
         if (last && vault.files.has(last) && !this.tabs.includes(last)) this.tabs.push(last);
@@ -231,8 +239,7 @@ export default class VaultView extends View {
 
   // What isn't set here starts as it is in Obsidian: the sidebars' widths, whether the right one
   // is open, and the files' order.
-  async obsidianLayout(root) {
-    const w = await readJson(`${root}/.obsidian/workspace.json`) ?? {};
+  obsidianLayout(w) {
     const clamp = (side, px) => Math.max(SIDE[side][0], Math.min(SIDE[side][1], px));
     for (const side of ["left", "right"]) if (!this.widths[side]) this.widths[side] = clamp(side, w[side]?.width ?? 290);
     if (this.side === null) this.side = w.right ? w.right.collapsed !== true : true;
@@ -251,6 +258,7 @@ export default class VaultView extends View {
     this.editor = null;
     this.liveText = null;
     this.dirty = false;
+    this.conflict = null;
     this.refs = [];
     this.message = null;
   }
@@ -366,9 +374,9 @@ export default class VaultView extends View {
 
   // Leaving a note changed on both sides would lose what was typed: ask first.
   blocked(cx) {
-    if (!this.conflict) return false;
+    if (!this.conflict && !this.dirty) return false;
     this.showSettings = false;
-    this.message = tr("Choose which version to keep first");
+    this.message = this.conflict ? tr("Choose which version to keep first") : tr("Still saving: try again in a moment");
     cx.notify();
     return true;
   }
@@ -396,7 +404,8 @@ export default class VaultView extends View {
 
   // Sync (sync.py). Its state is in shared `vault.sync`: the sidebar runs it on a timer.
   async sync(args, cx) {
-    if (this.syncing) return;
+    // One at a time; a choice made meanwhile isn't lost.
+    if (this.syncing) { if (args[0] !== "status" && args[0] !== "run") (this.syncNext ??= []).push(args); return; }
     this.syncing = args[0];
     cx.notify();
     if (args[0] !== "status") await this.flush(cx);
@@ -409,6 +418,8 @@ export default class VaultView extends View {
     }
     this.syncing = null;
     cx.notify();
+    const next = this.syncNext?.shift();
+    if (next) await this.sync(next, cx);
   }
 
   async previewSync(cx) {
@@ -478,12 +489,12 @@ export default class VaultView extends View {
         try { paths = await watch; } catch { await cx.sleep(5000); continue; }
         if (this.vault !== vault || !paths.length) continue;
         await cx.sleep(150); // A save is a temporary file and a rename: let it settle.
-        const mine = paths.filter(p => { const r = vault.rel(p); return p === vault.root || (r && !hidden(r)); });
+        const mine = paths.filter(p => { const r = vault.rel(p); return r === "" || (r && !hidden(r)); });
         if (!mine.length) continue;
         const changed = await vault.update(mine, abs => readTextFile(abs).catch(() => ""));
-        const open = this.file && vault.abs(this.file);
-        if (open && mine.some(p => p === open || p === vault.root)) await this.fromDisk(cx);
-        for (const p of mine) this.media.delete(vault.rel(p)?.normalize("NFC"));
+        const rels = mine.map(p => vault.rel(p));
+        if (this.vault === vault && this.file && rels.some(r => r === "" || r === this.file)) await this.fromDisk(cx);
+        for (const r of rels) this.media.delete(r);
         await this.loadMedia(cx);
         if (changed) await this.loadRefs(cx);
         cx.notify();
@@ -553,7 +564,8 @@ export default class VaultView extends View {
     if (rel !== this.file) {
       // Typed while that was read. From here on the page's text is the old note's: it must not
       // be taken for this one's.
-      if (this.dirty) { await this.save(cx); if (this.blocked(cx)) return; }
+      await this.flush(cx);
+      if (this.blocked(cx) || this.vault !== vault) return;
       this.liveText = null;
       this.page.file = null;
       this.page.id = null;
@@ -641,41 +653,75 @@ export default class VaultView extends View {
     });
   }
 
-  async flush(cx) { await this.flushPage(cx); if (this.dirty) await this.save(cx); }
+  // Everything typed is on disk when this returns, or `blocked` says why not. The last thing it
+  // does is ask the page, so nothing is typed between that answer and what the caller does next.
+  async flush(cx) {
+    for (let i = 0; i < 10; i++) {
+      await this.saving;
+      await this.indexing;
+      await this.flushPage(cx);
+      if (this.saving) continue;
+      if (!this.dirty || this.conflict) return;
+      await this.save(cx);
+    }
+  }
 
   async save(cx) {
     if (!this.dirty || this.saving || this.conflict || !this.file) return;
     const vault = this.vault, file = this.file, text = this.noteText(), seq = this.seq;
-    this.saving = true;
-    try {
-      await writeTextFile(vault.abs(file), text, this.disk);
-      if (this.file === file) {
-        this.disk = text;
-        this.dirty = this.noteText() !== text;
-      }
-      if (await vault.update([vault.abs(file)], async () => text)) await this.loadRefs(cx);
-    } catch (e) {
-      // Written elsewhere since it was read: keep both and let the person choose.
-      const now = await readTextFile(vault.abs(file)).catch(() => null);
-      if (this.file === file) {
-        if (now === null) this.message = String(e?.message ?? e);
-        else this.conflict = { disk: now };
-      }
-    } finally {
-      this.saving = false;
+    this.saving = this.write(vault, file, text);
+    const written = await this.saving;
+    this.saving = null;
+    cx.notify();
+    if (written) {
+      const indexing = this.indexing = vault.update([vault.abs(file)], async () => text).catch(() => false);
+      if (await indexing) await this.loadRefs(cx);
+      if (this.indexing === indexing) this.indexing = null;
     }
     if (this.dirty && seq !== this.seq && !this.conflict) await this.save(cx);
     cx.notify();
   }
 
+  // Never throws: what goes wrong is a conflict to settle, with the typing kept.
+  async write(vault, file, text) {
+    const abs = vault.abs(file);
+    try {
+      await writeTextFile(abs, text, this.disk);
+    } catch (e) {
+      // Written elsewhere since it was read, or gone: keep both and let the person choose.
+      const now = await readTextFile(abs).catch(() => this.disk);
+      if (this.file !== file || this.vault !== vault) return false;
+      if (now !== text) { this.conflict = { disk: now, error: now === this.disk ? String(e?.message ?? e) : null }; return false; }
+    }
+    if (this.file === file && this.vault === vault) {
+      this.disk = text;
+      this.dirty = this.noteText() !== text;
+    }
+    return true;
+  }
+
   // The open note changed on disk.
   async fromDisk(cx) {
     const file = this.file, abs = this.vault.abs(file);
-    await this.flushPage(cx);
-    const text = await readTextFile(abs).catch(() => undefined);
-    if (text === undefined || this.file !== file || text === this.disk) return;
-    if (text === null) { this.message = tr("{name} was deleted or moved", { name: noteName(file) }); return; }
+    let text;
+    for (let i = 0; ; i++) {
+      await this.saving;
+      await this.flushPage(cx);
+      const before = this.disk;
+      text = await readTextFile(abs).catch(() => undefined);
+      if (text === undefined || this.file !== file) return;
+      // Saved by us meanwhile: what was read may be from before that.
+      if (this.disk === before && !this.saving) break;
+      if (i > 20) return;
+    }
+    if (text === this.disk) {
+      // It is again what the typing started from.
+      if (this.conflict && this.conflict.disk !== text) { this.conflict = null; this.message = null; this.edited(cx); }
+      return;
+    }
+    if (text === null && !this.dirty) { this.message = tr("{name} was deleted or moved", { name: noteName(file) }); return; }
     if (!this.dirty) {
+      this.message = null;
       this.disk = text;
       if (this.liveText !== null) { this.liveText = text; this.tell({ t: "text", id: this.page.id, rev: this.page.rev, text }); return; }
       const sel = this.editor.selected_range();
@@ -690,12 +736,25 @@ export default class VaultView extends View {
     this.disk = this.conflict.disk;
     this.conflict = null;
     this.dirty = true;
-    cx.spawn(async (cx) => this.save(cx));
+    const dir = dirOf(this.file), abs = this.vault.abs(dir);
+    cx.spawn(async (cx) => {
+      if (this.disk === null && dir) await exec("/bin/mkdir", ["-p", abs]).catch(() => {});
+      await this.save(cx);
+    });
   }
 
-  takeDisk() {
+  takeDisk(cx) {
     this.message = null;
     this.disk = this.conflict.disk;
+    if (this.disk === null) {
+      // It is gone from the disk: its tab goes too.
+      this.conflict = null;
+      this.dirty = false;
+      const i = this.tabAt;
+      this.clearNote();
+      cx.spawn(async (cx) => this.closeTab(i, cx));
+      return;
+    }
     if (this.liveText !== null) { this.liveText = this.disk; this.tell({ t: "text", id: this.page.id, text: this.disk, force: true }); }
     else this.editor.set_value(this.disk);
     this.conflict = null;
@@ -746,7 +805,9 @@ export default class VaultView extends View {
   }
 
   async daily(cx) {
-    if (!this.vault) return;
+    // Where it goes and what it is called are read with the vault.
+    for (let i = 0; this.vault && !this.loaded && i < 300; i++) await cx.sleep(100);
+    if (!this.vault || !this.loaded) return;
     const s = this.dailyConfig();
     const name = formatDate(s.format, new Date());
     const rel = this.dailyPath();
@@ -839,7 +900,7 @@ export default class VaultView extends View {
   showLive({ at = null }) {
     const p = this.page;
     p.file = this.file;
-    p.id = `${++p.n}`;
+    p.id = `${p.key}-${++p.n}`; // never one that an older copy of this mod gave its page
     p.rev = 0;
     p.at = at;
     if (p.ready) this.sendNote();
@@ -953,7 +1014,8 @@ export default class VaultView extends View {
       for (const k of Object.keys(p.inset)) p.inset[k] = Math.max(0, Math.round(p.inset[k] * 100) / 100);
     }
     if (!p.inset) return;
-    if (!p.open) { p.open = true; run("page.open", { file: "mods/vault/live.html", ...p.inset }); }
+    // A page left from before this mod was reloaded knows nothing of this copy.
+    if (!p.open) { p.open = true; run("page.close"); run("page.open", { file: "mods/vault/live.html", ...p.inset }); }
     const placed = { ...p.inset, hidden: !on }, key = JSON.stringify(placed);
     if (key !== p.placed) { p.placed = key; run("page.place", placed); }
     if (!p.ready) return;
@@ -1407,8 +1469,8 @@ export default class VaultView extends View {
       if (to !== undefined) this.moveTo(ask.rel, `${to ? to + "/" : ""}${ask.rel.split("/").pop()}`, cx);
       return;
     }
-    const name = cleanName(this.answerInput.value(), ask.what === "note" || ask.ext === ".md");
-    if (!name) { ask.error = tr("A name can't be empty, start with a dot, or have \\ / : in it (nor # ^ [ ] | in a note's)"); cx.notify(); return; }
+    const name = cleanName(this.answerInput.value());
+    if (!name) { ask.error = tr("A name can't be empty, start with a dot, or have \\ / : # ^ [ ] | in it"); cx.notify(); return; }
     const rel = `${ask.where ? ask.where + "/" : ""}${name}${ask.ext}`;
     if (ask.what === "rename") { this.moveTo(ask.rel, rel, cx); return; }
     this.change(cx, async (cx) => {
@@ -1662,7 +1724,7 @@ export default class VaultView extends View {
         .when(Boolean(this.message), el => el.child(div().text_size(12).text_color(t.blocked).child(this.message))));
     }
     const editing = this.mode !== "read", dir = dirOf(this.file), text = this.noteText();
-    const state = this.conflict ? tr("Changed elsewhere") : this.saving ? tr("Saving…") : this.dirty ? tr("Edited") : "";
+    const state = this.conflict ? (this.conflict.error ? tr("Not saved") : tr("Changed elsewhere")) : this.saving ? tr("Saving…") : this.dirty ? tr("Edited") : "";
     const head = h_flex().h(BAR).flex_none().px(8).gap(2).items_center()
       .child(this.tool(t, "vault-back", "arrow-left", tr("Back"), (cx) => this.go(this.back, this.forward, cx), this.back.length > 0))
       .child(this.tool(t, "vault-fwd", "arrow-right", tr("Forward"), (cx) => this.go(this.forward, this.back, cx), this.forward.length > 0))
@@ -1687,9 +1749,10 @@ export default class VaultView extends View {
     return frame()
       .child(head)
       .when(Boolean(this.conflict), el => el.child(h_flex().flex_none().px(12).py(6).gap(8).items_center().bg(t.blocked + "1f").text_size(12)
-        .child(div().flex_1().min_w(0).child(tr("This note changed on disk while you were typing.")))
+        .child(div().flex_1().min_w(0).child(this.conflict.error ? tr("This note couldn't be saved: {error}", { error: this.conflict.error })
+          : this.conflict.disk === null ? tr("This note was deleted or moved while you were typing.") : tr("This note changed on disk while you were typing.")))
         .child(this.button(t, "vault-mine", tr("Keep mine"), (cx) => this.keepMine(cx)))
-        .child(this.button(t, "vault-theirs", tr("Use the disk version"), () => this.takeDisk()))))
+        .child(this.button(t, "vault-theirs", this.conflict.disk === null ? tr("Discard my text") : tr("Use the disk version"), (cx) => this.takeDisk(cx)))))
       .when(Boolean(this.message), el => el.child(div().flex_none().px(12).py(4).text_size(12).text_color(t.blocked).child(this.message)))
       .child(body)
       .child(h_flex().h(STATUS).flex_none().px(12).gap(14).items_center().justify_end().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)

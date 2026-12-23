@@ -1,6 +1,6 @@
 // The vault's file changes on a made-up vault in a temporary folder: bun test personal/tests/vault_files.test.js
 import { mock, test, expect, beforeEach } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, renameSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 
@@ -23,7 +23,7 @@ mock.module("herdr", () => ({
 }));
 const { Vault } = await import("../mods/vault/index.js");
 const files = await import("../mods/vault/files.js");
-const { relink } = await import("../mods/vault/parse.js");
+const { relink, linksIn } = await import("../mods/vault/parse.js");
 
 let root, vault;
 const put = (rel, text = "") => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
@@ -115,12 +115,55 @@ test("folders in the index: known ones stay, new ones bring their files", async 
 });
 
 test("names Obsidian can't use", () => {
-  for (const [name, note, want] of [[" 이름 ", true, "이름"], ["a/b", false, null], [".a", false, null], ["", true, null], ["a#b", true, null], ["a#b", false, "a#b"], ["a:b", true, null]])
-    expect(files.cleanName(name, note)).toBe(want);
+  for (const [name, want] of [[" 이름 ", "이름"], ["a/b", null], [".a", null], ["", null], ["a#b", null], ["v1.2 (3)", "v1.2 (3)"], ["a:b", null]])
+    expect(files.cleanName(name)).toBe(want);
 });
 
 test("relink with nothing to change gives the same text", () => {
   const text = "[[a]] [b](<c.md>) [[d#e|f]]\r\n\r\n~~~\n[[a]]\n~~~\n";
   expect(relink(text, () => null)).toBe(text);
   expect(relink(text, l => l.target)).toBe(text);
+});
+
+test("names with dots, and paths from the top", async () => {
+  await make({ "Node.js.md": "", "p/v1.2.md": "", "2026.12.24.md": "", "x.png": "", "x.png.md": "", "a/n.md": "", "n.md": "", "a/s.md": "" });
+  for (const [target, want] of [["Node.js", "Node.js.md"], ["v1.2", "p/v1.2.md"], ["p/v1.2", "p/v1.2.md"], ["2026.12.24", "2026.12.24.md"], ["x.png", "x.png"], ["n", "a/n.md"], ["/n", "n.md"], ["없음.js", null]])
+    expect(vault.resolve({ target }, "a/s.md")).toBe(want);
+});
+
+test("a note moved to the top isn't taken for a nearer one", async () => {
+  await make({ "a/n.md": "하나", "b/n.md": "둘", "a/s.md": "[[b/n]]" });
+  await files.move(vault, "b/n.md", "n.md");
+  expect(vault.resolve({ target: read("a/s.md").slice(2, -2) }, "a/s.md")).toBe("n.md");
+});
+
+test("a new letter case is one note, not two", async () => {
+  await make({ "note.md": "[[b]]", "b.md": "" });
+  renameSync(join(root, "note.md"), join(root, "Note.md"));
+  await vault.update([join(root, "note.md"), join(root, "Note.md")], async p => existsSync(p) ? readFileSync(p, "utf8") : null);
+  expect(vault.notes().sort()).toEqual(["Note.md", "b.md"]);
+  expect(vault.backlinks("b.md").length).toBe(1);
+});
+
+test("a vault behind a link, or named in the disk's own spelling", async () => {
+  await make({ "노트.md": "" });
+  const link = join(mkdtempSync(join(tmpdir(), "vault-link-")), "v");
+  symlinkSync(root, link);
+  const v = new Vault(link);
+  await v.scan();
+  expect(v.rel(join(realpathSync(root), "노트.md").normalize("NFD"))).toBe("노트.md");
+  expect([v.rel(link), v.rel(link + "x/노트.md")]).toEqual(["", null]);
+});
+
+test("code fences end only at their own marks", () => {
+  const text = "```\n~~~\n[[a]]\n```\n[[a]]\n````\n```\n[[a]]\n````\n[[a]]\n";
+  expect(relink(text, () => "b")).toBe("```\n~~~\n[[a]]\n```\n[[b]]\n````\n```\n[[a]]\n````\n[[b]]\n");
+});
+
+test("Markdown links with parentheses, titles and <>", async () => {
+  const text = "![](img%20(1).png) [t](b.md \"title\") [u](<b c.md>) [x](https://a.b/(c))";
+  expect(linksIn(text).map(l => l.target)).toEqual(["img (1).png", "b.md", "b c.md"]);
+  expect(relink(text, l => `d/${l.target}`)).toBe("![](d/img%20%281%29.png) [t](d/b.md \"title\") [u](<d/b%20c.md>) [x](https://a.b/(c))");
+  await make({ "n.md": text, "b.md": "", "b c.md": "", "img (1).png": "" });
+  expect(["b.md", "b c.md", "img (1).png"].map(f => vault.backlinks(f).length)).toEqual([1, 1, 1]);
 });

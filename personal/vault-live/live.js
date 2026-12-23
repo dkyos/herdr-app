@@ -6,9 +6,9 @@
 // pictures, links and suggestions are asked for.
 import { EditorState, StateField, StateEffect, Annotation, Facet, EditorSelection, Text } from "@codemirror/state";
 import { EditorView, ViewPlugin, Decoration, WidgetType, keymap, drawSelection, dropCursor, placeholder } from "@codemirror/view";
-import { history, historyKeymap, defaultKeymap, indentWithTab, undo, redo, cursorCharLeft, cursorCharRight, cursorLineUp, cursorLineDown } from "@codemirror/commands";
-import { markdown, markdownKeymap, markdownLanguage } from "@codemirror/lang-markdown";
-import { syntaxTree, ensureSyntaxTree } from "@codemirror/language";
+import { history, historyKeymap, defaultKeymap, indentMore, indentLess, insertTab, undo, redo, cursorCharLeft, cursorCharRight, cursorLineUp, cursorLineDown } from "@codemirror/commands";
+import { markdown, markdownLanguage, insertNewlineContinueMarkupCommand, deleteMarkupBackward } from "@codemirror/lang-markdown";
+import { syntaxTree, ensureSyntaxTree, indentUnit } from "@codemirror/language";
 import { search, searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { autocompletion, completionKeymap } from "@codemirror/autocomplete";
 import { obsidian, shownPart, cells, structures } from "./syntax.js";
@@ -188,6 +188,16 @@ function inline(into, text) {
   into.append(text.slice(at));
 }
 
+// Goes into a table's cell with the cursor at the end of its text.
+function enter(td) {
+  if (!td) return false;
+  td.focus();
+  const s = getSelection();
+  s.selectAllChildren(td);
+  s.collapseToEnd();
+  return true;
+}
+
 // A table whose cells are edited in place. Each edit replaces that cell's text only; the row's
 // own spacing and every other row stay as written.
 class Table extends WidgetType {
@@ -198,6 +208,7 @@ class Table extends WidgetType {
     let at = this.from;
     return this.source.split("\n").map(line => {
       const row = cells(line.replace(/\r$/, "")).map(c => ({ from: at + c.from, to: at + c.to, text: line.slice(c.from, c.to) }));
+      row.start = at;
       row.end = at + line.replace(/\r$/, "").length;
       at += line.length + 1;
       return row;
@@ -258,17 +269,24 @@ class Table extends WidgetType {
     td.contentEditable = "plaintext-only";
     td.spellcheck = false;
     const shown = () => td.innerText.replace(/\n$/, "").replace(STRAY, "");
+    // Only what was typed here: the text drawn in it may be older than the note's.
     const commit = () => {
-      if (td.composing) return;
+      if (td.composing || !td.typed) return;
       const { row, cell, c } = wrap.widget.cell(td.at);
       if (!row) return;
       // What a cell can't hold as it is: a new line, and a bar that isn't escaped.
       const text = shown().replace(/\r?\n/g, "<br>").replace(/(\\.)|\|/g, (m, kept) => kept ?? "\\|").trim();
+      td.typed = false;
       if (text === (cell?.text ?? "")) return;
       td.text = text;
       let from, to, insert = text;
       if (cell) {
         ({ from, to } = cell);
+        // A backslash at the end would escape the bar after it.
+        if (/(^|[^\\])(\\\\)*\\$/.test(text) && view.state.sliceDoc(to, to + 1) === "|") insert += " ";
+        // An empty cell at a side without a bar would be no cell at all.
+        if (!text && c === 0 && !view.state.sliceDoc(row.start, from).trim()) insert = "|  ";
+        else if (!text && c === row.length - 1 && !view.state.sliceDoc(to, row.end).trim()) insert = " |";
         if (from === to) {
           if (view.state.sliceDoc(from - 1, from) === "|") insert = ` ${insert}`;
           if (view.state.sliceDoc(to, to + 1) === "|") insert += " ";
@@ -276,15 +294,24 @@ class Table extends WidgetType {
       } else {
         // A short row: give it the cells up to this one.
         from = to = row.end;
-        const closed = /\|\s*$/.test(view.state.sliceDoc(row.end - 1, row.end));
+        const closed = /(^|[^\\])\|\s*$/.test(view.state.sliceDoc(row.start, row.end));
         insert = `${closed ? "" : " |"}${"  |".repeat(Math.max(0, c - row.length))} ${text} |`;
       }
       view.dispatch({ changes: { from, to, insert }, userEvent: "input.type" });
     };
+    // What is still being composed too: the note is about to be saved or left.
+    td.handOver = () => { const composing = td.composing; td.composing = false; commit(); td.composing = composing; };
     td.addEventListener("compositionstart", () => { td.composing = true; });
     td.addEventListener("compositionend", () => { td.composing = false; commit(); });
-    td.addEventListener("input", commit);
-    td.addEventListener("beforeinput", e => { if (e.inputType === "insertText" && e.data && !e.data.replace(STRAY, "")) e.preventDefault(); });
+    td.addEventListener("input", () => { td.typed = true; commit(); });
+    td.addEventListener("beforeinput", e => {
+      if (e.inputType === "insertText" && e.data && !e.data.replace(STRAY, "")) e.preventDefault();
+      // Enter pressed while Korean is composed comes only as this.
+      if ((e.inputType === "insertParagraph" || e.inputType === "insertLineBreak") && !td.shift) {
+        e.preventDefault();
+        setTimeout(() => act("Enter", false));
+      }
+    });
     td.addEventListener("mousedown", e => {
       const link = e.target.closest?.(".link");
       if (link && document.activeElement !== td) { e.preventDefault(); followElement(link, e.metaKey); }
@@ -292,6 +319,7 @@ class Table extends WidgetType {
     });
     td.addEventListener("focus", () => {
       send({ t: "focus" });
+      td.typed = false;
       const text = wrap.widget.cell(td.at).cell?.text ?? "";
       if (td.textContent !== text) {
         td.textContent = text;
@@ -309,27 +337,46 @@ class Table extends WidgetType {
       td.replaceChildren();
       inline(td, text);
     });
-    td.addEventListener("keydown", e => {
-      e.stopPropagation();
-      if (e.isComposing || e.keyCode === 229) return;
+    // Moves between the cells. Answers whether the key was one that does.
+    const act = (key, shift) => {
       const [r, c] = td.at, table = wrap.firstChild;
-      const go = (row, col) => { const to = table.rows[row]?.cells[col]; if (to) { to.focus(); return true; } return false; };
+      const go = (row, col) => enter(table.rows[row]?.cells[col]);
       const leave = after => {
         td.blur();
-        const w = wrap.widget, end = w.from + w.source.length;
-        view.dispatch({ selection: { anchor: after ? Math.min(end + 1, view.state.doc.length) : Math.max(0, w.from - 1) } });
+        const w = wrap.widget, end = w.from + w.source.length, insert = view.state.lineBreak;
+        // With no line on that side there would be nowhere to type but in the table.
+        if (after && end >= view.state.doc.length) view.dispatch({ changes: { from: end, insert }, selection: { anchor: end + 1 }, userEvent: "input" });
+        else if (!after && w.from === 0) view.dispatch({ changes: { from: 0, insert }, selection: { anchor: 0 }, userEvent: "input" });
+        else view.dispatch({ selection: { anchor: after ? end + 1 : w.from - 1 } });
         view.focus();
       };
-      const mod = e.metaKey || e.ctrlKey;
-      if (e.key === "Enter" && !e.shiftKey) { if (!go(r + 1, c)) wrap.widget.addRow(view, wrap, c); }
-      else if (e.key === "Tab") {
-        const n = table.rows[0].cells.length, i = r * n + c + (e.shiftKey ? -1 : 1);
+      if (key === "Enter") { if (!go(r + 1, c)) { td.handOver(); wrap.widget.addRow(view, wrap, c); } }
+      else if (key === "Tab") {
+        const n = table.rows[0].cells.length, i = r * n + c + (shift ? -1 : 1);
         if (i >= 0 && !go(Math.floor(i / n), i % n)) wrap.widget.addRow(view, wrap, 0);
-      } else if (e.key === "ArrowDown") { if (!go(r + 1, c)) leave(true); }
-      else if (e.key === "ArrowUp") { if (!go(r - 1, c)) leave(false); }
-      else if (e.key === "Escape") leave(true);
-      else if (mod && letter(e) === "z") { commit(); td.blur(); (e.shiftKey ? redo : undo)(view); }
-      else if ((e.key === "Home" || e.key === "End") && !mod && !e.altKey) getSelection().modify(e.shiftKey ? "extend" : "move", e.key === "Home" ? "backward" : "forward", "lineboundary");
+      } else if (key === "ArrowDown") { if (!go(r + 1, c)) leave(true); }
+      else if (key === "ArrowUp") { if (!go(r - 1, c)) leave(false); }
+      else if (key === "Escape") leave(true);
+      else return false;
+      return true;
+    };
+    td.addEventListener("keydown", e => {
+      e.stopPropagation();
+      td.shift = e.shiftKey;
+      if (e.isComposing || e.keyCode === 229) {
+        // The browser would go to the next cell in the text, not the one above or below.
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); setTimeout(() => act(e.key, false), 20); }
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      if (e.key === "Enter" && e.shiftKey) { appKey(e); return; }
+      if (act(e.key, e.shiftKey)) {}
+      else if (mod && letter(e) === "z") {
+        commit();
+        td.blur();
+        (e.shiftKey ? redo : undo)(view);
+        if (td.isConnected) enter(td); else view.focus();
+      } else if ((e.key === "Home" || e.key === "End") && !mod && !e.altKey) getSelection().modify(e.shiftKey ? "extend" : "move", e.key === "Home" ? "backward" : "forward", "lineboundary");
       else { appKey(e); return; }
       e.preventDefault();
     });
@@ -341,7 +388,7 @@ class Table extends WidgetType {
     const indent = /^\s*/.exec(this.source)[0];
     view.dispatch({ changes: { from: end, insert: view.state.lineBreak + indent + "|" + "  |".repeat(n) }, userEvent: "input" });
     // Drawn already, and at once: the next key belongs in the new row.
-    wrap.firstChild.rows[rows.length - 1]?.cells[col]?.focus();
+    enter(wrap.firstChild.rows[rows.length - 1]?.cells[col]);
   }
 
   ignoreEvent() { return true; }
@@ -537,7 +584,7 @@ const pieces = ViewPlugin.fromClass(class {
 }, { decorations: p => p.decorations });
 
 const drawing = [
-  markdown({ base: markdownLanguage, extensions: obsidian, completeHTMLTags: false, pasteURLAsLink: true }),
+  markdown({ base: markdownLanguage, extensions: obsidian, completeHTMLTags: false, pasteURLAsLink: true, addKeymap: false }),
   focused, shape, wholes, pieces, EditorView.lineWrapping,
 ];
 
@@ -584,7 +631,9 @@ function appKey(e) {
 const wrapWith = around => view => {
   view.dispatch(view.state.changeByRange(r => {
     const n = around.length, s = view.state;
-    if (s.sliceDoc(r.from - n, r.from) === around && s.sliceDoc(r.to, r.to + n) === around) {
+    // **bold** isn't also italic, and ***both*** is each.
+    const stars = Math.min(/\**$/.exec(s.sliceDoc(Math.max(0, r.from - 3), r.from))[0].length, /^\**/.exec(s.sliceDoc(r.to, r.to + 3))[0].length);
+    if (n === 1 ? stars % 2 : stars >= 2) {
       return { changes: [{ from: r.from - n, to: r.from }, { from: r.to, to: r.to + n }], range: EditorSelection.range(r.from - n, r.to - n) };
     }
     return { changes: [{ from: r.from, insert: around }, { from: r.to, insert: around }], range: EditorSelection.range(r.from + n, r.to + n) };
@@ -635,7 +684,11 @@ function post() {
 // Only a note that uses \r\n throughout is split there; otherwise a stray \r stays in its line.
 const breakOf = text => /\r\n/.test(text) && !/[^\r]\n|^\n|\r(?!\n)/.test(text) ? "\r\n" : "\n";
 
+const activeCell = () => document.activeElement?.handOver ? document.activeElement : null;
+
 function open(m) {
+  activeCell()?.handOver();
+  activeCell()?.blur();
   post();
   docId = m.id;
   rev = 0;
@@ -644,7 +697,10 @@ function open(m) {
   links.clear();
   asked = { links: new Set(), media: new Set() };
   document.documentElement.classList.toggle("wide", Boolean(m.wide));
-  const fresh = EditorState.create({ doc: m.text, extensions: [EditorState.lineSeparator.of(breakOf(m.text)), ...extensions(m)] });
+  let fresh = EditorState.create({ doc: m.text, extensions: [EditorState.lineSeparator.of(breakOf(m.text)), ...extensions(m)] });
+  // Typing goes under the properties, not above them.
+  const front = structures(fresh.doc).front;
+  if (front && front.to < fresh.doc.lines) fresh = fresh.update({ selection: { anchor: fresh.doc.line(front.to + 1).from } }).state;
   if (view) view.setState(fresh); else view = new EditorView({ parent: document.getElementById("note"), state: fresh });
   view.scrollDOM.scrollTop = 0;
   // Never edit a note that this page can't give back exactly.
@@ -697,6 +753,12 @@ const noStrayKeys = [
   }),
 ];
 
+// A list item goes one level in; anywhere else a tab is typed.
+const tab = target => {
+  const { state } = target;
+  return state.selection.ranges.some(r => !r.empty || /^[\s>]*([-*+]|\d+[.)])\s/.test(state.doc.lineAt(r.head).text)) ? indentMore(target) : insertTab(target);
+};
+
 const extensions = m => [
   noStrayKeys,
   drawing, note.of({ title: m.title, embed: false }), history(), drawSelection(), dropCursor(), clicks,
@@ -704,9 +766,12 @@ const extensions = m => [
   EditorState.allowMultipleSelections.of(true),
   EditorView.contentAttributes.of({ spellcheck: "false", autocorrect: "off", autocapitalize: "off" }),
   EditorView.domEventHandlers({ keydown: e => appKey(e) }),
-  keymap.of([{ key: "Mod-b", run: wrapWith("**") }, { key: "Mod-i", run: wrapWith("*") }, ...completionKeymap, ...markdownKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
+  keymap.of([{ key: "Mod-b", run: wrapWith("**") }, { key: "Mod-i", run: wrapWith("*") }, ...completionKeymap,
+    { key: "Enter", run: insertNewlineContinueMarkupCommand({ nonTightLists: false }) }, { key: "Backspace", run: deleteMarkupBackward }, ...searchKeymap, ...historyKeymap, ...defaultKeymap, { key: "Tab", run: tab, shift: indentLess }]),
+  indentUnit.of("\t"), EditorState.tabSize.of(4),
+  EditorView.clipboardInputFilter.of((text, state) => text.replace(/\r\n?|\n/g, state.lineBreak)),
   EditorView.updateListener.of(u => {
-    if (u.docChanged && !u.transactions.every(t => t.annotation(remote))) timer ??= setTimeout(post, 150);
+    if (u.docChanged && !u.transactions.every(t => t.annotation(remote))) timer ??= setTimeout(post, Math.min(150, 20 + u.state.doc.length / 1000));
     if (u.focusChanged) {
       const on = u.view.hasFocus;
       setTimeout(() => { if (view && view.state.field(focused) !== on) view.dispatch({ effects: setFocused.of(on) }); });
@@ -725,18 +790,26 @@ function jump(at) {
 
 // The note changed on disk: only what differs is replaced, so the cursor stays.
 function replace(m) {
+  const cell = activeCell(), was = cell && [...cell.at, cell.closest("table").rows.length].join();
+  if (cell) { cell.handOver(); cell.blur(); }
+  change(m);
+  // Typing goes on in the same cell, if the table still has the shape it had.
+  if (cell?.isConnected && was === [...cell.at, cell.closest("table").rows.length].join()) enter(cell);
+}
+
+function change(m) {
   const now = textOf(view.state);
   if (!m.force && (now !== posted || m.rev !== rev)) { posted = now; send({ t: "stale", id: docId, rev: ++rev, text: now }); return; }
   clearTimeout(timer);
   timer = null;
-  if (breakOf(m.text) !== view.state.lineBreak && m.text.includes("\n")) { open({ ...m, title: view.state.facet(note).title, wide: document.documentElement.classList.contains("wide"), focus: view.hasFocus }); return; }
+  if (breakOf(m.text) !== view.state.lineBreak && m.text.includes("\n")) { const n = rev; open({ ...m, title: view.state.facet(note).title, wide: document.documentElement.classList.contains("wide"), focus: view.hasFocus }); rev = n; return; }
   const next = view.state.toText(m.text), a = view.state.doc.toString(), b = next.toString();
   let from = 0, end = 0;
   const most = Math.min(a.length, b.length);
   while (from < most && a[from] === b[from]) from++;
   while (end < most - from && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
-  view.dispatch({ changes: { from, to: a.length - end, insert: next.slice(from, b.length - end) }, annotations: remote.of(true) });
   posted = m.text;
+  view.dispatch({ changes: { from, to: a.length - end, insert: next.slice(from, b.length - end) }, annotations: remote.of(true) });
 }
 
 window.herdrReceive = m => {
@@ -745,7 +818,7 @@ window.herdrReceive = m => {
     for (const [k, v] of Object.entries(m.vars ?? {})) document.documentElement.style.setProperty(`--${k}`, v);
     document.documentElement.style.colorScheme = m.dark ? "dark" : "light";
   } else if (m.t === "open") open(m);
-  else if (m.t === "flush") { post(); send({ t: "flushed", n: m.n, id: docId }); }
+  else if (m.t === "flush") { activeCell()?.handOver(); post(); send({ t: "flushed", n: m.n, id: docId }); }
   else if (m.t === "complete") { waiting.get(m.n)?.(m.items); waiting.delete(m.n); }
   else if (!view || m.id !== docId) return;
   else if (m.t === "text") replace(m);
@@ -762,8 +835,12 @@ window.herdrReceive = m => {
   }
 };
 
-// A dropped file would replace the page.
-addEventListener("dragover", e => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); }, true);
+// A dropped file would replace the page, and so would a link dropped beside the text.
+addEventListener("dragover", e => {
+  const types = e.dataTransfer?.types ?? [];
+  if (types.includes("Files")) e.preventDefault();
+  else if (types.includes("text/uri-list") && !e.target.closest?.("[contenteditable]:not([contenteditable=false])")) { e.preventDefault(); e.dataTransfer.dropEffect = "none"; }
+}, true);
 addEventListener("drop", e => { if (e.dataTransfer?.files.length) { e.preventDefault(); e.stopPropagation(); } }, true);
 addEventListener("click", e => { if (e.target.closest?.("a[href]")) e.preventDefault(); }, true);
 send({ t: "ready" });

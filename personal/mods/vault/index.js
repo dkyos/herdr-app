@@ -26,6 +26,7 @@ function normalize(path) {
 export class Vault {
   constructor(root) {
     this.root = root.replace(/\/+$/, "");
+    this.roots = [this.root]; // and the folder's real path: the watch reports that one
     this.files = new Set();   // every file, vault-relative
     this.dirs = new Set();    // every folder, empty ones too
     this.out = new Map();     // note → its links [{target, heading, alias, embed, line, relative}]
@@ -38,12 +39,23 @@ export class Vault {
   }
 
   abs(rel) { return `${this.root}/${rel}`; }
-  rel(abs) { return abs.startsWith(this.root + "/") ? abs.slice(this.root.length + 1) : null; }
+  // A path in the vault, as this index names it; "" for the vault itself, null for one outside.
+  rel(abs) {
+    const path = abs.normalize("NFC").replace(/\/+$/, "");
+    for (const r of this.roots) {
+      const root = r.normalize("NFC");
+      if (path === root) return "";
+      if (path.startsWith(root + "/")) return path.slice(root.length + 1);
+    }
+    return null;
+  }
   notes() { return [...this.files].filter(isNote); }
 
   async scan() {
     try {
       this.stage = "find";
+      const real = (await exec("/bin/realpath", [this.root]).catch(() => ({ stdout: "" }))).stdout.replace(/\n$/, "");
+      this.roots = real && real !== this.root ? [this.root, real] : [this.root];
       const find = type => exec("/usr/bin/find", [".", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune", "-o", "-type", type, "-print0"], { cwd: this.root, timeout: 60000 });
       const names = out => new Set(out.stdout.split("\0").filter(Boolean).map(p => p.replace(/^\.\//, "").normalize("NFC")));
       const [found, folders] = await Promise.all([find("f"), find("d")]);
@@ -73,7 +85,7 @@ export class Vault {
     const grep = (flags, pattern) => exec("/usr/bin/grep", [flags, "--null", "--include=*.md", "--exclude-dir=.*", "--exclude-dir=node_modules", pattern, "--", ...top], { cwd: this.root, timeout: 60000 });
     this.stage = `grep (${top.length})`;
     const [links, front] = await Promise.all([
-      grep("-rnoE", "!?\\[\\[[^]]+\\]\\]|!?\\[[^]]*\\]\\([^) ]+\\)"),
+      grep("-rnoE", "!?\\[\\[[^]]+\\]\\]|!?\\[[^]]*\\]\\((<[^<>]*>|([^() ]|\\([^() ]*\\))+)( +(\"[^\"]*\"|'[^']*'))?\\)"),
       grep("-rlE", "^(aliases|alias):"),
     ]);
     this.out = new Map();
@@ -133,14 +145,19 @@ export class Vault {
   // Changed paths from the watch (absolute). Returns whether anything in the index moved.
   async update(paths, readNote) {
     let changed = false;
+    const listed = new Map();
     for (const abs of paths) {
-      if (abs === this.root || abs === this.root + "/") { await this.scan(); return true; }
-      const rel = this.rel(abs)?.normalize("NFC");
+      const rel = this.rel(abs);
+      if (rel === "") { await this.scan(); return true; }
       if (!rel || hidden(rel)) continue;
-      const text = isNote(rel) ? await readNote(abs) : null;
-      const exists = text !== null || (!isNote(rel) && (await exec("/bin/test", ["-f", abs]).catch(() => ({ code: 1 }))).code === 0);
+      // After "note" became "Note" the disk still answers to the old name: what it lists counts.
+      const dir = dirOf(rel);
+      if (!listed.has(dir)) listed.set(dir, await fs.readdir(dir ? this.abs(dir) : this.root).then(l => new Set(l.map(n => n.normalize("NFC"))), () => null));
+      const named = listed.get(dir)?.has(rel.split("/").pop()) ?? true;
+      const text = named && isNote(rel) ? await readNote(abs) : null;
+      const exists = !named ? false : text !== null || (!isNote(rel) && (await exec("/bin/test", ["-f", abs]).catch(() => ({ code: 1 }))).code === 0);
       if (!exists) {
-        if ((await exec("/bin/test", ["-d", abs]).catch(() => ({ code: 1 }))).code === 0) {
+        if (named && (await exec("/bin/test", ["-d", abs]).catch(() => ({ code: 1 }))).code === 0) {
           if (this.dirs.has(rel)) continue;
           await this.scan(); // A new folder may have come with files in it.
           return true;
@@ -178,19 +195,19 @@ export class Vault {
     if (!target) return from ?? null; // [[#Heading]]: this note.
     if (link.relative) {
       const near = normalize(`${dirOf(from ?? "")}/${target}`);
-      for (const c of [near, near && !/\.[a-z0-9]+$/i.test(near) ? `${near}.md` : null]) if (c && this.files.has(c)) return c;
+      for (const c of [near, near && `${near}.md`]) if (c && this.files.has(c)) return c;
     }
     const path = normalize(target.replace(/^\//, ""));
     if (!path) return null;
-    const hasExt = /\.[a-z0-9]{1,8}$/i.test(path) && !/\.md$/i.test(path);
-    if (path.includes("/")) {
-      const want = key(hasExt ? path : path.replace(/\.md$/i, "") + ".md");
-      const hits = [...this.files].filter(f => key(f) === want || key(f).endsWith("/" + want));
-      return pick(hits, from);
+    // "photo.png" is that file, and "v1.2" the note v1.2.md when there is no such file.
+    for (const file of /\.md$/i.test(path) ? [path] : [path, `${path}.md`]) {
+      const want = key(file), named = this.byName.get(key(isNote(file) ? noteName(file) : file.split("/").pop())) ?? [];
+      const hits = named.filter(f => isNote(f) === isNote(file) && (key(f) === want || key(f).endsWith("/" + want)));
+      // "/note" is the one at the top.
+      const top = target.startsWith("/") ? hits.filter(f => key(f) === want) : [];
+      if (hits.length) return top[0] ?? pick(hits, from);
     }
-    const k = key(hasExt ? path : path.replace(/\.md$/i, ""));
-    const hits = (this.byName.get(k) ?? []).filter(f => hasExt ? !isNote(f) : isNote(f));
-    return pick(hits.length ? hits : this.alias.get(k) ?? [], from);
+    return path.includes("/") ? null : pick(this.alias.get(key(path.replace(/\.md$/i, ""))) ?? [], from);
   }
 
   // The notes that link to `rel`: [{source, line}], one entry per link.

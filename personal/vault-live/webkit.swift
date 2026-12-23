@@ -85,5 +85,12 @@ open("하나 둘", at: 5); compose("ㅎ", "한"); key(123, left, [.command, .fun
 check("line start while composing", text(), "x하나 둘한")
 open("글\n", at: 2); key(27, "-"); key(49, " "); key(7, "x")
 check("a list right under text", text(), "글\n- x")
+let cells = "앞\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n"
+open(cells, at: 0); _ = js("document.querySelector('td').focus();1"); compose("ㅎ", "한"); key(36, "\r"); insert("한"); key(7, "x")
+check("a word composed in a cell, and Enter", text().contains("<br>") ? text() : "no break", "no break")
+open(cells, at: 0); _ = js("document.querySelector('td').focus();1"); compose("ㅎ", "한"); key(125, "\u{F701}", arrow); key(7, "x")
+check("a down arrow while composing in a cell", String(text().contains("| 3x |") || text().contains("| 한3x |")), "true")
+open(cells, at: 0); _ = js("document.querySelector('td').focus();1"); key(7, "x"); key(6, "z", .command); key(7, "y")
+check("typing after undo in a cell", String(text().contains("y")), "true")
 print(failed == 0 ? "all passed" : "\(failed) failed")
 exit(failed == 0 ? 0 : 1)

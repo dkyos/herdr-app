@@ -194,6 +194,115 @@ const tests = {
     await p.waitForTimeout(120); await p.keyboard.press("Enter"); await p.keyboard.type(" 끝");
     assert.equal(await p.text(), "[[업무/회의]] 끝");
   },
+  async "a change on disk never lands in the wrong cell"(p) {
+    const text = "앞\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n뒤\n";
+    for (const [disk, cell] of [["앞\n\n| a | b |\n|---|---|\n| new | row |\n| 1 | 2 |\n\n뒤\n", 0], [text.replace("| 1 ", "| 100 "), 0], [text.replace("뒤", "뒤 바뀜"), 0]]) {
+      await p.open(text);
+      await p.locator("td").nth(cell).click();
+      await p.tell({ t: "text", id: "n1", rev: 0, text: disk });
+      await p.locator(".cm-line", { hasText: "뒤" }).click();
+      assert.equal(await p.text(), undefined, disk);
+      assert.equal((await p.got("stale")).length, 0);
+    }
+    await p.open(text);
+    await p.locator("td").first().click();
+    await p.tell({ t: "text", id: "n1", rev: 0, text: text.replace("뒤", "뒤 바뀜") });
+    await p.keyboard.type("9");
+    assert.equal(await p.text(), text.replace("뒤", "뒤 바뀜").replace("| 1 ", "| 19 "));
+    // One that is only looked at keeps what can't be typed.
+    await p.open(text.replace("1", "1\x1e")); await p.locator("td").first().click(); await p.locator(".cm-line", { hasText: "뒤" }).click();
+    assert.equal(await p.text(), undefined);
+  },
+  async "a cell's text can't break its row"(p) {
+    for (const [row, cell, keys, want] of [
+      ["|1|2|", 0, ["\\", "x"], "|1\\x |2|"],
+      ["1 | 2", 0, ["Backspace", "x"], "| x | 2"],
+      ["1 | 2", 1, ["Backspace", "x", "y", "z"], "1 | xyz |"],
+      ["| 1 | ", 1, ["x", "y", "z"], "| 1 |  xyz |"],
+    ]) {
+      await p.open(`a | b\n--|--\n${row}\n`);
+      await p.locator("td").nth(cell).click();
+      for (const k of keys) await p.keyboard.press(k);
+      const got = (await p.text()).split("\n");
+      const cells = await p.evaluate(() => [...document.querySelectorAll("td")].map(d => d.textContent));
+      assert.equal(got[2].replace(/ +/g, " "), want.replace(/ +/g, " "), row);
+      assert.equal(cells.length, 2, row);
+      assert.equal(got.length, 4);
+    }
+  },
+  async "undo in a cell keeps the cursor there, and leaving a table finds a line"(p) {
+    const text = "| a | b |\n|---|---|\n| 1 | 2 |";
+    await p.open(text);
+    await p.locator("td").first().click(); await p.keyboard.type("5"); await p.keyboard.press("Meta+z"); await p.keyboard.type("7");
+    assert.equal(await p.text(), text.replace("1", "17"));
+    await p.evaluate(() => document.activeElement.blur()); await p.waitForTimeout(30);
+    await p.open(text);
+    await p.locator("td").first().click(); await p.keyboard.press("ArrowDown"); await p.keyboard.type("Z");
+    assert.equal(await p.text(), text + "\nZ");
+    await p.evaluate(() => document.activeElement.blur()); await p.waitForTimeout(30);
+    await p.open(text);
+    await p.locator("th").first().click(); await p.keyboard.press("ArrowUp"); await p.keyboard.type("Z");
+    assert.equal(await p.text(), "Z\n" + text);
+  },
+  async "Enter while Korean is composed in a cell goes down"(p) {
+    const text = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n";
+    const cdp = await p.context().newCDPSession(p);
+    await p.open(text);
+    await p.locator("td").first().click();
+    await cdp.send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 });
+    await p.evaluate(() => { const d = document.activeElement; d.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true })); d.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertParagraph", bubbles: true, cancelable: true })); });
+    await p.waitForTimeout(50);
+    await p.keyboard.type("x");
+    assert.equal(await p.text(), text.replace("1", "1한").replace("3", "3x"));
+    // Leaving the note in the middle of a word keeps it.
+    await p.open(text); await p.locator("td").first().click();
+    await cdp.send("Input.imeSetComposition", { text: "글", selectionStart: 1, selectionEnd: 1 });
+    await p.evaluate(() => herdrReceive({ t: "open", id: "n2", title: "둘", text: "둘\n" }));
+    const c = (await p.got("change")).at(-1);
+    assert.deepEqual([c.id, c.text], ["n1", text.replace("1", "1글")]);
+  },
+  async "pasted lines get the note's own line breaks"(p) {
+    const paste = t => p.evaluate(t => { const d = new DataTransfer(); d.setData("text/plain", t); document.querySelector(".cm-content").dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true })); }, t);
+    await p.open("a\r\nb\r\n", { focus: true, at: 1 }); await paste("x\ny\nz");
+    assert.equal(await p.text(), "ax\r\ny\r\nz\r\nb\r\n");
+    await p.open("a\nb\n", { focus: true, at: 1 }); await paste("x\r\ny");
+    assert.equal(await p.text(), "ax\ny\nb\n");
+  },
+  async "typing starts under the properties"(p) {
+    await p.open("---\ntags: [a]\n---\n글\n", { focus: true }); await p.keyboard.type("x");
+    assert.equal(await p.text(), "---\ntags: [a]\n---\nx글\n");
+    assert.equal(await p.locator(".props").count(), 1);
+  },
+  async "lists end and nest as in Obsidian"(p) {
+    for (const [text, keys, want] of [
+      ["", ["- 하나", "Enter", "Enter", "끝"], "- 하나\n끝"],
+      ["", ["- [ ] 하나", "Enter", "Enter", "끝"], "- [ ] 하나\n끝"],
+      ["1. 하나\n2. 둘", ["Tab"], "1. 하나\n\t2. 둘"],
+      ["- 하나\n- 둘", ["Tab", "Shift+Tab"], undefined],
+      ["글", ["Tab", "x"], "글\tx"],
+    ]) {
+      await p.open(text, { focus: true, at: text.length });
+      for (const k of keys) if (/^(Enter|Tab|Shift\+Tab)$/.test(k)) await p.keyboard.press(k); else await p.keyboard.type(k);
+      const got = await p.text();
+      if (want === undefined) assert.equal(got ?? text, text); else assert.equal(got, want);
+    }
+  },
+  async "bold and italic together"(p) {
+    for (const [text, from, to, key, want] of [["**bold**", 2, 6, "i", "***bold***"], ["***bold***", 3, 7, "i", "**bold**"], ["***bold***", 3, 7, "b", "*bold*"], ["*bold*", 1, 5, "b", "***bold***"], ["*bold*", 1, 5, "i", "bold"], ["bold", 0, 4, "b", "**bold**"]]) {
+      await p.open(text, { focus: true, at: from });
+      for (let i = from; i < to; i++) await p.keyboard.press("Shift+ArrowRight");
+      await p.keyboard.press(`Meta+${key}`);
+      assert.equal(await p.text(), want, `${text} ${key}`);
+    }
+  },
+  async "line breaks changed on disk are no conflict"(p) {
+    await p.open("a\nb\n", { focus: true, at: 0 }); await p.keyboard.type("x"); await p.text();
+    const rev = (await p.got("change")).at(-1).rev;
+    await p.tell({ t: "text", id: "n1", rev, text: "xa\r\nb\r\n" });
+    await p.tell({ t: "text", id: "n1", rev, text: "xa\r\nb\r\nc\r\n" });
+    assert.equal((await p.got("stale")).length, 0);
+    assert.match(await p.shown(), /c/);
+  },
   async "nothing in a note runs or loads as HTML"(p) {
     await p.open("<img src=x onerror=\"window.bad=1\"> <script>window.bad=1</script>\n\n| <img src=x onerror=window.bad=1> | b |\n|---|---|\n| <b onclick=1>x</b> | 2 |\n");
     await p.waitForTimeout(100);
