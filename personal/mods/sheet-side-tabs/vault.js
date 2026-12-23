@@ -2,7 +2,7 @@
 // note and a menu for the rest beside it.
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { closeOverlay, exec, openOverlay, panes, props, run, setShared, tr } from "herdr";
+import { appHome, closeOverlay, exec, openOverlay, panes, props, readTextFile, run, setShared, shared, tr } from "herdr";
 
 const gem = size => svg("mods/vault/gem.svg").size(size).flex_none();
 
@@ -16,6 +16,29 @@ export function openVault(command = null) {
 }
 
 const openMenu = () => openOverlay({ mod: "sheet-side-tabs", kind: "popup", width: 230, height: 220, props: { menu: "vault" } });
+
+// Syncs the vault while Herdr is open: the sidebar is always there, the vault's tab isn't. Asks
+// each minute; sync.py knows whether it's time and never runs twice at once.
+export class VaultSync {
+  constructor(cx, persist) {
+    if (!persist) return;
+    cx.spawn(async (cx) => {
+      await cx.sleep(5000);
+      for (;;) {
+        await this.tick().catch(() => {});
+        await cx.sleep(60000);
+      }
+    });
+  }
+
+  async tick() {
+    const config = JSON.parse(await readTextFile(`${appHome()}/data/vault-sync/config.json`) ?? "null");
+    if (!config?.repo || !config.enabled) return;
+    const { stdout } = await exec("/usr/bin/python3", ["-I", `${appHome()}/mods/vault/sync.py`, "run", "--due"], { timeout: 600000 });
+    const now = JSON.parse(stdout);
+    if (JSON.stringify(now) !== JSON.stringify(shared("vault.sync"))) setShared("vault.sync", now);
+  }
+}
 
 export function vaultItems() {
   const item = (label, icon, action, separated = false) => ({ label, icon, separated, action: () => {

@@ -137,6 +137,7 @@ export default class VaultView extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         await new Promise(resolve => { this.wake = resolve; });
+        if (this.asked) { const args = this.asked; this.asked = null; await this.sync(args, cx); }
         const request = shared("vault.request");
         if (!request) continue;
         setShared("vault.request", null);
@@ -365,7 +366,57 @@ export default class VaultView extends View {
     return `${folder ? folder + "/" : ""}${formatDate(s.format, new Date())}.md`;
   }
 
+  // Sync (sync.py). Its state is in shared `vault.sync`: the sidebar runs it on a timer.
+  async sync(args, cx) {
+    if (this.syncing) return;
+    this.syncing = args[0];
+    cx.notify();
+    if (args[0] !== "status") await this.flush(cx);
+    try {
+      const { stdout, stderr } = await exec("/usr/bin/python3", ["-I", `${appHome()}/mods/vault/sync.py`, ...args], { timeout: 600000 });
+      if (!stdout) throw new Error(stderr.trim().slice(-300));
+      setShared("vault.sync", JSON.parse(stdout));
+    } catch (e) {
+      setShared("vault.sync", { ...(shared("vault.sync") ?? {}), state: "error", error: "other", message: String(e?.message ?? e) });
+    }
+    this.syncing = null;
+    cx.notify();
+  }
+
+  async previewSync(cx) {
+    const vault = this.vault;
+    const { stdout } = await exec("/usr/bin/python3", ["-I", `${appHome()}/mods/vault/sync.py`, "preview", "--vault", vault.root], { timeout: 60000 }).catch(() => ({ stdout: "" }));
+    if (this.vault !== vault) return;
+    try { this.upload = JSON.parse(stdout); } catch { this.upload = null; }
+    cx.notify();
+  }
+
+  syncText(s) {
+    if (this.syncing && this.syncing !== "status") return tr("Syncing…");
+    if (!s?.configured) return tr("Sync is off");
+    const why = {
+      offline: tr("Offline: syncs when the network is back"),
+      busy: tr("Notes changed during the sync: tries again soon"),
+      auth: tr("GitHub sign-in needed: run gh auth login in a terminal"),
+      "no-gh": tr("The GitHub CLI is needed: brew install gh"),
+      "not-private": tr("Stopped: the repository isn't private"),
+      "many-deleted": tr("Stopped: {n} files are gone from this Mac", { n: s.count ?? "" }),
+      "no-vault": tr("The vault folder isn't there"),
+      "other-git": tr("This vault is already a git repository of its own"),
+    }[s.error];
+    if (s.error) return why ?? tr("Sync failed: {why}", { why: (s.message ?? "").split("\n").pop() });
+    if (!s.enabled) return tr("Sync is paused");
+    if (s.state === "syncing") return tr("Syncing…");
+    if (!s.at) return tr("Not synced yet");
+    const minutes = Math.floor((Date.now() / 1000 - s.at) / 60);
+    return minutes < 1 ? tr("Synced just now") : minutes < 60 ? tr("Synced {n} min ago", { n: minutes }) : tr("Synced {n} h ago", { n: Math.floor(minutes / 60) });
+  }
+
   openSettings(cx) {
+    cx.spawn(async (cx) => {
+      await this.sync(["status"], cx);
+      if (!shared("vault.sync")?.configured) await this.previewSync(cx);
+    });
     this.makeFields();
     this.showSettings = true;
     this.handle.focus();
@@ -385,6 +436,7 @@ export default class VaultView extends View {
       dailyFolder: field("dailyFolder", theirs.folder || tr("Top of the vault")),
       dailyFormat: field("dailyFormat", theirs.format || "YYYY-MM-DD"),
       dailyTemplate: field("dailyTemplate", theirs.template || tr("None")),
+      repo: InputState.new({ value: "obsidian-vault", placeholder: tr("Repository name") }),
       newFolder: field("newFolder", this.settings?.newFileFolderPath || tr("Top of the vault")),
     };
   }
@@ -804,6 +856,8 @@ export default class VaultView extends View {
           this.button(t, "vault-change", tr("Choose a folder…"), (cx) => cx.spawn(async (cx) => this.pickVault(cx)), true)))
         .children(others.map((path, i) => row(path.split("/").pop(), path,
           this.button(t, `vault-known-${i}`, tr("Open this vault"), (cx) => cx.spawn(async (cx) => this.switchVault(path, cx))))))
+        .child(heading(tr("Sync between Macs")))
+        .children(this.syncRows(t, row, choice, input))
         .child(heading(tr("View")))
         .child(row(tr("Notes open for"), null, choice("mode", store.get("mode", "read"), [["edit", tr("Editing")], ["read", tr("Reading")]], m => this.setMode(m))))
         .child(row(tr("Links and outline"), tr("The panel at the right of a note, in a wide enough pane"),
@@ -821,6 +875,40 @@ export default class VaultView extends View {
           this.button(t, "vault-settings-daily", tr("Open"), (cx) => cx.spawn(async (cx) => this.daily(cx)), true)))
         .child(div().mt(14).text_size(11.5).text_color(t.dim).child(tr("Kept in Herdr. Obsidian's own settings aren't changed.")))));
   }
+
+  syncRows(t, row, choice, input) {
+    const s = shared("vault.sync"), up = this.upload;
+    const act = (id, label, args, solid = false) => this.button(t, id, label, (cx) => cx.spawn(async (cx) => this.sync(args, cx)), solid);
+    if (!s?.configured) {
+      const about = up ? tr("{n} files, {mb} MB. Left out: files over 95 MB, .venv and other package folders, .env and key files.", { n: up.files, mb: Math.round(up.bytes / 1e6) })
+        : tr("Reading the vault…");
+      return [
+        row(tr("Private GitHub repository"), tr("Made when it isn't there. On another Mac, give the same name to join."), input(this.fields.repo)),
+        row(tr("Upload this vault"), s?.error ? this.syncText(s) : about,
+          this.syncing === "setup" ? div().flex_none().text_size(12).text_color(t.dim).child(tr("Syncing…"))
+            : this.button(t, "sync-start", tr("Upload and turn on sync"), (cx) => cx.spawn(async (cx) =>
+              this.sync(["setup", "--vault", this.vault.root, "--repo", this.fields.repo.value().trim()], cx)), true)),
+      ];
+    }
+    const other = s.vault && s.vault !== this.vault.root;
+    return [
+      row(this.syncText(s), s.repo + (other ? ` · ${s.vault}` : ""), h_flex().flex_none().gap(6)
+        .when(s.error === "many-deleted", el => el.child(act("sync-delete", tr("Delete them on every Mac"), ["allow-delete"])))
+        .child(act("sync-now", tr("Sync now"), ["run"], true))),
+      row(tr("Automatic sync"), tr("While Herdr is open"), choice("sync-on", s.enabled, [[true, tr("On")], [false, tr("Off")]],
+        on => this.syncSet(["set", "--enabled", on ? "1" : "0"]))),
+      row(tr("How often"), null, choice("sync-minutes", s.minutes, [3, 10, 30].map(n => [n, tr("{n} min", { n })]),
+        n => this.syncSet(["set", "--minutes", String(n)]))),
+      // Changed on two Macs at the same place: both are kept until one is chosen.
+      ...(other ? [] : s.copies ?? []).map((rel, i) => row(noteName(rel), tr("Changed on two Macs. The one not kept goes to the Trash."), h_flex().flex_none().gap(4)
+        .child(this.button(t, `copy-open-${i}`, tr("Open"), (cx) => cx.spawn(async (cx) => this.openNote(rel, cx))))
+        .child(act(`copy-original-${i}`, tr("Keep the original"), ["resolve", "--file", rel, "--keep", "original"]))
+        .child(act(`copy-copy-${i}`, tr("Use this copy"), ["resolve", "--file", rel, "--keep", "copy"])))),
+    ];
+  }
+
+  // From a choice, whose handler has no context to wait in.
+  syncSet(args) { this.asked = args; this.wake?.(); }
 
   button(t, id, label, onClick, solid = false) {
     return div().id(id).px(10).h(26).flex().items_center().rounded(6).cursor_pointer().text_size(12)
@@ -1076,6 +1164,7 @@ export default class VaultView extends View {
   }
 
   middle(t, font) {
+    const v = this.vault;
     const frame = () => v_flex().flex_1().min_w(0).h_full().min_h(0).bg(t.background).child(this.tabBar(t));
     if (!this.file || !this.editor) {
       return frame().child(v_flex().flex_1().items_center().justify_center().gap(12)
@@ -1099,6 +1188,7 @@ export default class VaultView extends View {
         .child(Editor.new(this.editor).font_family(font.font_family).text_size(font.font_size ?? 13).flex_1().min_h(0)))
       : this.readView(t);
     const words = text.split(/\s+/).filter(Boolean).length;
+    const sync = shared("vault.sync"), synced = sync?.configured && sync.vault === v.root;
     return frame()
       .child(head)
       .when(Boolean(this.conflict), el => el.child(h_flex().flex_none().px(12).py(6).gap(8).items_center().bg(t.blocked + "1f").text_size(12)
@@ -1109,6 +1199,9 @@ export default class VaultView extends View {
       .child(body)
       .child(h_flex().h(24).flex_none().px(12).gap(14).items_center().justify_end().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
         .when(Boolean(state), el => el.child(div().text_color(this.conflict ? t.blocked : t.dim).child(state)))
+        .when(Boolean(synced), el => el.child(div().id("vault-sync").cursor_pointer().hover(s => s.text_color(t.foreground))
+          .text_color(sync.state === "error" || sync.copies?.length ? t.blocked : t.dim).on_click((_e, cx) => { this.openSettings(cx); cx.notify(); })
+          .child(sync.copies?.length ? tr("{n} sync conflicts", { n: sync.copies.length }) : this.syncText(sync))))
         .child(tr("{n} backlinks", { n: this.refs.length + (this.refsMore || 0) }))
         .child(tr("{n} words", { n: words }))
         .child(tr("{n} characters", { n: [...text].length })));

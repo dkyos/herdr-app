@@ -8,7 +8,7 @@ import { SpaceList } from "./spaces.js";
 import { UsageMeter } from "./usage.js";
 import { ClaudeResume } from "./resume.js";
 import { ClaudePrompts } from "./prompts.js";
-import { vaultRow } from "./vault.js";
+import { VaultSync, vaultRow } from "./vault.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
@@ -20,6 +20,7 @@ export default class SheetSide extends View {
     const persist = !checking();
     if (this.part === "spaces") {
       this.spaces = new SpaceList(cx, persist);
+      this.vaultSync = new VaultSync(cx, persist);
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
