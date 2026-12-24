@@ -8,7 +8,7 @@
 // edited as Markdown. ⌘O finds a note, or makes one of that name.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list } from "gpui-base";
-import { exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, shared, setShared, tr, checking, home, appHome, pickFolder, nextCommand, run, commands, window } from "herdr";
+import { exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, shared, setShared, tr, checking, home, appHome, pickFolder, language, pickFiles, nextCommand, run, commands, window } from "herdr";
 import { Vault, hidden, isNote, noteName } from "./index.js";
 import { cleanName, freeName, makeFolder, duplicate, trash, move, movedTo, bookmarks, toggleBookmark } from "./files.js";
 import { headings, lineAt, blocks, inlineMarkdown, properties, section, IMAGE, mdTarget, linksIn } from "./parse.js";
@@ -434,7 +434,16 @@ export default class VaultView extends View {
     const why = {
       offline: tr("Offline: syncs when the network is back"),
       busy: tr("Notes changed during the sync: tries again soon"),
-      auth: tr("GitHub sign-in needed: run gh auth login in a terminal"),
+      auth: s.repo?.startsWith("gcs:") || this.place === "gcs" ? tr("Google refused the key file: it may be switched off or not allowed to use this bucket") : tr("GitHub sign-in needed: run gh auth login in a terminal"),
+      locked: tr("macOS asks before Herdr reads its key: press Sync now and allow it"),
+      "no-key": tr("This Mac has no key for the bucket: connect it again"),
+      "bad-recovery": tr("That isn't this vault's recovery key"),
+      "bad-key-file": tr("That isn't a service account's key file (JSON)"),
+      "bad-bucket": tr("That isn't a bucket's name"),
+      "no-bucket": tr("There is no such bucket, or the key file can't see it"),
+      damaged: tr("Stopped: what is in the bucket was changed or is missing. Your notes here weren't touched"),
+      "old-app": tr("The new Herdr app is needed: install it and open it again"),
+      cancelled: tr("Cancelled"),
       "no-gh": tr("The GitHub CLI is needed: brew install gh"),
       "not-private": tr("Stopped: the repository isn't private"),
       "many-deleted": tr("Stopped: {n} files are gone from this Mac", { n: s.count ?? "" }),
@@ -474,6 +483,7 @@ export default class VaultView extends View {
       dailyFormat: field("dailyFormat", theirs.format || "YYYY-MM-DD"),
       dailyTemplate: field("dailyTemplate", theirs.template || tr("None")),
       repo: InputState.new({ value: "obsidian-vault", placeholder: tr("Repository name") }),
+      bucket: InputState.new({ value: "", placeholder: tr("Bucket name") }),
       newFolder: field("newFolder", this.settings?.newFileFolderPath || tr("Top of the vault")),
     };
   }
@@ -1107,7 +1117,7 @@ export default class VaultView extends View {
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().text_size(13).child(label))
         .when(Boolean(about), el => el.child(div().text_size(11.5).text_color(t.dim).child(about))))
-      .child(control);
+      .when(Boolean(control), el => el.child(control));
     const choice = (id, now, options, pick) => h_flex().flex_none().p(2).gap(2).rounded(7).bg(t.surface).border_1().border_color(t.border)
       .children(options.map(([value, label]) => div().id(`${id}-${value || "default"}`).h(24).px(9).flex().items_center().rounded(5)
         .cursor_pointer().text_size(12).text_color(value === now ? t.foreground : t.muted)
@@ -1150,10 +1160,37 @@ export default class VaultView extends View {
   syncRows(t, row, choice, input) {
     const s = shared("vault.sync"), up = this.upload;
     const act = (id, label, args, solid = false) => this.button(t, id, label, (cx) => cx.spawn(async (cx) => this.sync(args, cx)), solid);
+    const file = async (cx) => {
+      const [path] = await pickFiles({ prompt: tr("The service account's key file (JSON)") }) ?? [];
+      if (path) this.keyFile = path;
+      cx.notify();
+      return path;
+    };
+    // Its first set-up, or a vault synced through GitHub that moves to a bucket.
+    const bucketRows = () => [
+      row(tr("Bucket"), tr("A private Google Cloud Storage bucket. Notes are encrypted on this Mac before they are uploaded."), input(this.fields.bucket)),
+      row(tr("Key file"), this.keyFile?.split("/").pop() ?? tr("The service account's key file (JSON)"),
+        this.button(t, "sync-key-file", tr("Choose a file…"), (cx) => cx.spawn(async (cx) => file(cx)), true)),
+      row(tr("Connect this vault"), s?.error ? this.syncText(s) : tr("The first Mac shows a recovery key to keep. Another Mac asks for it."),
+        this.syncing === "setup" ? div().flex_none().text_size(12).text_color(t.dim).child(tr("Syncing…"))
+          : this.button(t, "sync-connect", tr("Connect and turn on sync"), (cx) => cx.spawn(async (cx) => {
+            const bucket = this.fields.bucket.value().trim();
+            if (!bucket || !this.keyFile) return;
+            await this.sync(["setup", "--vault", this.vault.root, "--bucket", bucket, "--key-file", this.keyFile, "--lang", language()], cx);
+            if (shared("vault.sync")?.repo === `gcs:${bucket}`) { this.place = null; this.keyFile = null; this.connected = true; }
+            cx.notify();
+          }), true)),
+    ];
+    const places = now => row(tr("Where notes are kept"), null, choice("sync-place", now, [["gcs", "Google Cloud Storage"], ["github", "GitHub"]], p => { this.place = p; }));
+    if (!s?.configured && (this.place ?? "gcs") === "gcs") {
+      this.place = "gcs";
+      return [places("gcs"), ...(up ? [row(tr("What is uploaded"), tr("{n} files, {mb} MB. Left out: files over 95 MB, .venv and other package folders, .env and key files.", { n: up.files, mb: Math.round(up.bytes / 1e6) }), null)] : []), ...bucketRows()];
+    }
     if (!s?.configured) {
       const about = up ? tr("{n} files, {mb} MB. Left out: files over 95 MB, .venv and other package folders, .env and key files.", { n: up.files, mb: Math.round(up.bytes / 1e6) })
         : tr("Reading the vault…");
       return [
+        places("github"),
         row(tr("Private GitHub repository"), tr("Made when it isn't there. On another Mac, give the same name to join."), input(this.fields.repo)),
         row(tr("Upload this vault"), s?.error ? this.syncText(s) : about,
           this.syncing === "setup" ? div().flex_none().text_size(12).text_color(t.dim).child(tr("Syncing…"))
@@ -1161,15 +1198,33 @@ export default class VaultView extends View {
               this.sync(["setup", "--vault", this.vault.root, "--repo", this.fields.repo.value().trim()], cx)), true)),
       ];
     }
-    const other = s.vault && s.vault !== this.vault.root;
+    const other = s.vault && s.vault !== this.vault.root, gcs = s.repo.startsWith("gcs:");
     return [
-      row(this.syncText(s), s.repo + (other ? ` · ${s.vault}` : ""), h_flex().flex_none().gap(6)
+      row(this.syncText(s), (gcs ? `Google Cloud Storage · ${s.repo.slice(4)}` : s.repo) + (other ? ` · ${s.vault}` : ""), h_flex().flex_none().gap(6)
         .when(s.error === "many-deleted", el => el.child(act("sync-delete", tr("Delete them on every Mac"), ["allow-delete"])))
         .child(act("sync-now", tr("Sync now"), ["run"], true))),
       row(tr("Automatic sync"), tr("While Herdr is open"), choice("sync-on", s.enabled, [[true, tr("On")], [false, tr("Off")]],
         on => this.syncSet(["set", "--enabled", on ? "1" : "0"]))),
       row(tr("How often"), null, choice("sync-minutes", s.minutes, [3, 10, 30].map(n => [n, tr("{n} min", { n })]),
         n => this.syncSet(["set", "--minutes", String(n)]))),
+      ...(gcs ? [
+        ...(this.connected ? [row(tr("The key file isn't needed any more"), tr("Its key is in the keychain now. Delete the downloaded JSON file."), null)] : []),
+        row(tr("Recovery key"), s.saved === false ? tr("Not kept yet: without it another Mac can't join, and nobody can read the bucket if this Mac is lost") : tr("Another Mac needs it to join"),
+          act("sync-recovery", tr("Show…"), ["recovery", "--lang", language()], s.saved === false)),
+        row(tr("Key file"), tr("A new one for this Mac, when the old one is switched off"), this.button(t, "sync-rekey", tr("Replace…"), (cx) => cx.spawn(async (cx) => {
+          const path = await file(cx);
+          this.keyFile = null;
+          if (path) await this.sync(["rekey", "--key-file", path, "--lang", language()], cx);
+        }))),
+      ] : !other && this.place !== "gcs" ? [
+        row(tr("Move to Google Cloud Storage"), tr("Encrypted, in your own bucket. The GitHub repository stays as it is."),
+          this.button(t, "sync-move", tr("Set up…"), (cx) => { this.place = "gcs"; cx.notify(); })),
+      ] : !other ? bucketRows() : []),
+      row(tr("Disconnect this Mac"), tr("Notes stay here and in the store; this Mac's keys are forgotten"),
+        this.leaving ? h_flex().flex_none().gap(6)
+          .child(this.button(t, "sync-leave-no", tr("Cancel"), (cx) => { this.leaving = false; cx.notify(); }))
+          .child(this.button(t, "sync-leave-yes", tr("Disconnect"), (cx) => { this.leaving = false; cx.spawn(async (cx) => { await this.sync(["disconnect"], cx); await this.previewSync(cx); }); }, true))
+          : this.button(t, "sync-leave", tr("Disconnect…"), (cx) => { this.leaving = true; cx.notify(); })),
       ...((s.held ?? []).length && !other ? [v_flex().py(9).gap(3).border_b(1).border_color(t.border)
         .child(div().text_size(13).child(tr("{n} files stay on this Mac: they hold a token or password", { n: s.held.length })))
         .child(div().text_size(11.5).text_color(t.dim).child(tr("Take it out of the note and the note syncs.")))

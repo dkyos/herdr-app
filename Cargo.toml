@@ -38,6 +38,9 @@ fancy-regex = "0.19"
 regex = "1"
 notify = "7"
 sha2 = "0.10"
+# The vault sync's encrypted store (store.rs); the versions herdr-shell brings already.
+ring = "0.17"
+reqwest = { version = "=0.12.15", default-features = false, features = ["blocking", "rustls-tls-native-roots", "macos-system-configuration"] }
 
 [[test]]
 name = "shot_pixels"
@@ -63,10 +66,12 @@ libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_macos = { package = "gpui-pre-macos", version = "=0.3.14", features = ["render-to-image"] }
+block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSDockTile", "NSResponder"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString", "NSGeometry"] }
 raw-window-handle = "0.6"
+security-framework = "3"
 
 [target.'cfg(windows)'.dependencies]
 gpui_windows = { package = "gpui-pre-windows", version = "=0.3.14", features = ["render-to-image"] }

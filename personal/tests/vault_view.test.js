@@ -19,7 +19,7 @@ mock.module("herdr", () => ({
   readTextFile: async path => { const text = read(path); await hooks.read?.(path); return text; },
   writeTextFile: async (path, text, expected) => { await hooks.write?.(path); if (read(path) !== expected) throw new Error("changed"); writeFileSync(path, text); return null; },
   watchFolder() {}, theme: () => ({}), settings: () => ({}), props: () => ({}), shared: () => null, setShared() {}, tr: s => s, checking: () => true,
-  home: () => "/nowhere", appHome: () => "/nowhere", pickFolder() {}, nextCommand() {}, run() {}, commands: () => [], window: () => null,
+  home: () => "/nowhere", appHome: () => "/nowhere", pickFiles() {}, language: () => "en", pickFolder() {}, nextCommand() {}, run() {}, commands: () => [], window: () => null,
 }));
 globalThis.localStorage = { d: {}, getItem(k) { return this.d[k] ?? null; }, setItem(k, v) { this.d[k] = v; } };
 const { Vault } = await import("../mods/vault/index.js");

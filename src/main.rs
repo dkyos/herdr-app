@@ -30,6 +30,7 @@ mod process_cwd;
 mod programs;
 mod remote_shell;
 mod settings;
+mod store;
 mod setup;
 mod sound;
 mod spawn;
@@ -141,6 +142,10 @@ fn main() {
     }
     if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot")) {
         std::process::exit(control::client(&args[1..]));
+    }
+    // The vault sync's encrypted store (personal/mods/vault/sync.py runs it).
+    if args.get(1).is_some_and(|a| a == "vault-store") {
+        std::process::exit(store::command(&args[2..]));
     }
     // Anything else from a shell answers in the shell; only a bare launch opens the window.
     match args.get(1).map(String::as_str) {

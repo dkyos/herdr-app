@@ -1,8 +1,14 @@
 #!/usr/bin/python3
-"""Keeps an Obsidian vault the same on several Macs through a private GitHub repository.
+"""Keeps an Obsidian vault the same on several Macs through a private GitHub repository,
+or through a Google Cloud Storage bucket that only ever holds encrypted bundles (src/store.rs).
 
     sync.py preview --vault DIR             what would be uploaded (changes nothing)
     sync.py setup --vault DIR --repo NAME   makes or joins the private repository, first sync
+    sync.py setup --vault DIR --bucket NAME --key-file FILE   the same with a bucket; a vault synced
+                                            through GitHub moves over, its repository stays as it is
+    sync.py rekey --key-file FILE           a new key file for the bucket
+    sync.py recovery                        shows the bucket's recovery key
+    sync.py disconnect                      stops syncing on this Mac and forgets its keys
     sync.py run [--due]                     one sync (--due: only when the interval has passed)
     sync.py set [--enabled 0|1] [--minutes N]
     sync.py allow-delete                    syncs a large deletion that was held back
@@ -24,6 +30,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 
@@ -107,6 +114,46 @@ def is_local(repo):  # A folder instead of GitHub: for the tests.
     return repo.startswith("/")
 
 
+def bucket_of(repo):  # The bucket's name, or None for GitHub.
+    return repo[4:] if repo and repo.startswith("gcs:") else None
+
+
+def app():
+    """The Herdr that runs this, whose keys the keychain hands out; or the installed one."""
+    given = os.environ.get("HERDR_STORE_BIN")
+    if given:
+        return given
+    pid = os.getppid()
+    for _ in range(4):
+        p = subprocess.run(["/bin/ps", "-o", "ppid=,comm=", "-p", str(pid)], stdout=subprocess.PIPE, universal_newlines=True)
+        parent, _, path = p.stdout.strip().partition(" ")
+        path = path.strip()
+        if os.path.basename(path) == "herdr-app" and os.path.isabs(path) and os.path.exists(path):
+            return path
+        if not parent.isdigit() or int(parent) <= 1:
+            break
+        pid = int(parent)
+    for path in ("/Applications/Herdr.app/Contents/MacOS/herdr-app", HOME + "/Applications/Herdr.app/Contents/MacOS/herdr-app"):
+        if os.path.exists(path):
+            return path
+    raise SyncError("old-app", "Herdr isn't installed")
+
+
+def store(command, bucket, *args, quiet=False):
+    try:
+        p = subprocess.run([app(), "vault-store", command, "--bucket", bucket, *args, *(["--quiet"] if quiet else [])],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=590)
+    except subprocess.TimeoutExpired:
+        raise SyncError("timeout", "The bucket took too long")
+    try:
+        out = json.loads(p.stdout.decode("utf-8"))
+    except ValueError:
+        raise SyncError("old-app", "This Herdr has no encrypted store yet: install the new version")
+    if out.get("error"):
+        raise SyncError(out["error"], out["message"])
+    return out
+
+
 def nfc(text):
     return unicodedata.normalize("NFC", text)
 
@@ -116,8 +163,9 @@ def fold(rel):  # Two names that are one file on a Mac's disk.
 
 
 class Vault:
-    def __init__(self, root):
+    def __init__(self, root, bucket=None, quiet=False):
         self.root = os.path.realpath(root)
+        self.bucket, self.quiet = bucket, quiet
         self.held, self.nested = [], []
         if not os.path.isdir(self.root):
             raise SyncError("no-vault", "The vault folder isn't there: " + root)
@@ -347,7 +395,10 @@ class Vault:
             tree = self.git("write-tree", index=index).strip()
             commit = self.git("commit-tree", tree, *(["-p", head] if head else []), "-m", message).strip()
             self.git("update-ref", "HEAD", commit)
-            self.git("push", "-q", "origin", "HEAD:refs/heads/" + BRANCH, ok=None)
+            try:
+                self.push()
+            except SyncError:
+                pass  # The push at the end takes it along, or says what is wrong.
             part, size = [], 0
 
     def copy_name(self, rel, taken=()):
@@ -513,6 +564,53 @@ class Vault:
         self.git("reset", "-q")
         return True
 
+    def place(self):
+        """Which bundle of the bucket origin/main is."""
+        try:
+            with open(self.path(".git/herdr-store.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            raise SyncError("no-key", "This vault isn't connected to the bucket: connect it again")
+
+    def set_place(self, **new):
+        path = self.path(".git/herdr-store.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(new, f)
+        os.replace(path + ".tmp", path)
+
+    def fetch(self):
+        if not self.bucket:
+            self.git("fetch", "-q", "origin")
+            return
+        more = True
+        while more:
+            at = self.place()
+            with tempfile.TemporaryDirectory(prefix="herdr-store-", dir=self.path(".git")) as folder:
+                got = store("pull", self.bucket, "--id", at["id"], "--after", str(at["n"]), "--hash", at["hash"], "--dir", folder, quiet=self.quiet)
+                for b in got["bundles"]:
+                    # Not forced: a bundle always goes on from the one before.
+                    self.git("fetch", "-q", "--no-tags", b["file"], "HEAD:refs/remotes/origin/" + BRANCH)
+                    self.set_place(id=at["id"], n=b["n"], hash=b["hash"])
+                more = got["more"]
+
+    def push(self):
+        if not self.bucket:
+            self.git("push", "-q", "origin", "HEAD:refs/heads/" + BRANCH)
+            return
+        at, ref = self.place(), "refs/remotes/origin/" + BRANCH
+        head = self.git("rev-parse", "HEAD").strip()
+        known = self.has(ref)
+        if known and self.git("merge-base", "--is-ancestor", ref, head, ok=None)[0]:
+            raise SyncError("git", "rejected: the bucket has newer notes")
+        with tempfile.TemporaryDirectory(prefix="herdr-store-", dir=self.path(".git")) as folder:
+            bundle = os.path.join(folder, "new.bundle")
+            self.git("bundle", "create", "-q", bundle, "HEAD", *(["^" + ref] if known else []))
+            put = store("put", self.bucket, "--id", at["id"], "--n", str(at["n"] + 1), "--hash", at["hash"], "--file", bundle, quiet=self.quiet)
+        if put.get("taken"):
+            raise SyncError("git", "rejected: another Mac synced first")
+        self.git("update-ref", ref, head)
+        self.set_place(id=at["id"], n=at["n"] + 1, hash=put["hash"])
+
     def copies(self):
         return sorted(r for r in {*self.names("ls-files", "-z"), *self.held} if COPY.search(r) and os.path.exists(self.path(r)))
 
@@ -530,14 +628,14 @@ class Vault:
         self.commit(allow_delete)
         received = False
         for attempt in range(4):
-            self.git("fetch", "-q", "origin")
+            self.fetch()
             received = self.merge() or received
             if not self.has("HEAD"):
                 break
             if self.has("origin/" + BRANCH) and self.git("rev-parse", "HEAD") == self.git("rev-parse", "origin/" + BRANCH):
                 break
             try:
-                self.git("push", "-q", "origin", "HEAD:refs/heads/" + BRANCH)
+                self.push()
                 break
             except SyncError as e:
                 # Another Mac pushed in between: take its changes and try again.
@@ -563,7 +661,7 @@ def visibility(repo):
 
 
 def must_be_private(repo):
-    if is_local(repo):
+    if is_local(repo) or bucket_of(repo):
         return
     seen = visibility(repo)
     if seen != "PRIVATE":
@@ -584,7 +682,7 @@ def full_name(repo):
 def status(**extra):
     config, last = read("config.json", {}), read("status.json", {})
     out = {"configured": bool(config.get("repo")), "enabled": bool(config.get("enabled")), "minutes": config.get("minutes", 3),
-           "vault": config.get("vault"), "repo": config.get("repo"), "state": "off", "at": None, "error": None, "copies": [], "held": []}
+           "vault": config.get("vault"), "repo": config.get("repo"), "state": "off", "at": None, "error": None, "copies": [], "held": [], "saved": config.get("saved", True)}
     out.update(last)
     out.update(extra)
     return out
@@ -597,9 +695,9 @@ def record(state, **more):
     write("status.json", new)
 
 
-def do_sync(config, allow_delete=False):
+def do_sync(config, allow_delete=False, quiet=False):
     try:
-        vault = Vault(config["vault"])
+        vault = Vault(config["vault"], bucket_of(config["repo"]), quiet)
         # Checked daily: a repository made public must not get another note.
         if time.time() - config.get("checked", 0) > 86400:
             must_be_private(config["repo"])
@@ -607,37 +705,81 @@ def do_sync(config, allow_delete=False):
         vault.sync(allow_delete)
         record("ok", at=time.time(), copies=vault.copies(), held=vault.held)
     except SyncError as e:
-        record("waiting" if e.code in ("busy", "offline") else "error", error=e.code, message=str(e), count=getattr(e, "count", None))
+        record("waiting" if e.code in ("busy", "offline", "locked") else "error", error=e.code, message=str(e), count=getattr(e, "count", None))
 
 
-def setup(args):
-    repo = full_name(args.repo)
-    vault = Vault(args.vault)
-    url = repo if is_local(repo) else "https://github.com/%s.git" % repo
-    fresh = not os.path.exists(vault.path(".git"))
-    if not fresh and vault.git("config", "--get", "remote.origin.url", ok=None)[1].strip() != url:
-        raise SyncError("other-git", "This vault is already a git repository of its own")
-    if not is_local(repo):
-        seen = visibility(repo)
-        if seen is None:
-            p = gh("repo", "create", repo, "--private", "--description", "Obsidian vault, synced by Herdr")
-            if p.returncode:
-                raise SyncError("git", p.stderr.strip()[-300:])
-        must_be_private(repo)
-    if fresh:
+def github_url(repo):
+    return repo if is_local(repo) else "https://github.com/%s.git" % repo
+
+
+def prepare(vault, url):
+    """The vault's own git with `url` as its origin. Only a vault this sync set up is moved over."""
+    settings = {"core.quotepath": "false", "core.precomposeunicode": "true", "core.autocrlf": "false", "http.postBuffer": "209715200"}
+    if not os.path.exists(vault.path(".git")):
         vault.git("init", "-q", "-b", BRANCH)
         vault.git("remote", "add", "origin", url)
-    settings = {"core.quotepath": "false", "core.precomposeunicode": "true", "core.autocrlf": "false", "http.postBuffer": "209715200"}
+    now = vault.git("config", "--get", "remote.origin.url", ok=None)[1].strip()
+    if now != url:
+        if not now.startswith("herdr-gcs:"):
+            # The old place stays written down, and what is in it as it is.
+            vault.git("config", "remote.before.url", now)
+        vault.git("config", "remote.origin.url", url)
+        vault.git("update-ref", "-d", "refs/remotes/origin/" + BRANCH)
+        if os.path.exists(vault.path(".git/herdr-store.json")):
+            os.unlink(vault.path(".git/herdr-store.json"))
     for key, value in settings.items():
         vault.git("config", key, value)
-    if not is_local(repo):
-        # gh keeps the sign-in; an empty helper first drops any others for this vault.
-        vault.git("config", "--replace-all", "credential.https://github.com.helper", "")
-        vault.git("config", "--add", "credential.https://github.com.helper", "!'%s' auth git-credential" % tool("gh"))
     if vault.git("config", "user.email", ok=None)[0]:
         vault.git("config", "user.name", "Vault sync")
         vault.git("config", "user.email", "vault-sync@localhost")
-    config = {"vault": vault.root, "repo": repo, "enabled": True, "minutes": read("config.json", {}).get("minutes", 3), "checked": time.time()}
+
+
+def ours(vault, url):
+    """Whether the vault's git is new, there already, or this sync's own."""
+    if not os.path.exists(vault.path(".git")):
+        return
+    config = read("config.json", {})
+    now = vault.git("config", "--get", "remote.origin.url", ok=None)[1].strip()
+    mine = config.get("repo") and config.get("vault") == vault.root and not bucket_of(config["repo"]) and now == github_url(config["repo"])
+    if now != url and not mine and not now.startswith("herdr-gcs:"):
+        raise SyncError("other-git", "This vault is already a git repository of its own")
+
+
+def setup(args):
+    old = read("config.json", {})
+    config = {"enabled": True, "minutes": old.get("minutes", 3), "checked": time.time()}
+    if args.bucket:
+        repo, url = "gcs:" + args.bucket, "herdr-gcs:" + args.bucket
+        vault = Vault(args.vault, args.bucket)
+        ours(vault, url)
+        # Before anything changes here: a wrong key leaves the sync as it was.
+        joined = store("connect", args.bucket, "--key-file", args.key_file or "", "--lang", args.lang)
+        config["saved"] = joined["saved"] and (joined["fresh"] or old.get("repo") != repo or old.get("saved", True))
+        prepare(vault, url)
+        try:
+            same = vault.place()["id"] == joined["id"]
+        except SyncError:
+            same = False
+        if not same:
+            vault.git("update-ref", "-d", "refs/remotes/origin/" + BRANCH)
+            vault.set_place(id=joined["id"], n=0, hash="0" * 64)
+    else:
+        repo = full_name(args.repo)
+        vault, url = Vault(args.vault), github_url(repo)
+        ours(vault, url)
+        if not is_local(repo):
+            seen = visibility(repo)
+            if seen is None:
+                p = gh("repo", "create", repo, "--private", "--description", "Obsidian vault, synced by Herdr")
+                if p.returncode:
+                    raise SyncError("git", p.stderr.strip()[-300:])
+            must_be_private(repo)
+        prepare(vault, url)
+        if not is_local(repo):
+            # gh keeps the sign-in; an empty helper first drops any others for this vault.
+            vault.git("config", "--replace-all", "credential.https://github.com.helper", "")
+            vault.git("config", "--add", "credential.https://github.com.helper", "!'%s' auth git-credential" % tool("gh"))
+    config.update(vault=vault.root, repo=repo)
     write("config.json", config)
     do_sync(config)
 
@@ -688,9 +830,12 @@ def resolve(config, rel, keep):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("command", choices=["preview", "setup", "run", "set", "allow-delete", "resolve", "status"])
+    p.add_argument("command", choices=["preview", "setup", "run", "set", "allow-delete", "resolve", "status", "rekey", "recovery", "disconnect"])
     p.add_argument("--vault")
     p.add_argument("--repo")
+    p.add_argument("--bucket")
+    p.add_argument("--key-file")
+    p.add_argument("--lang", default="en")
     p.add_argument("--due", action="store_true")
     p.add_argument("--enabled", type=int)
     p.add_argument("--minutes", type=int)
@@ -719,7 +864,7 @@ def main():
             return
         with open(os.path.join(DATA, "lock"), "w") as lock:
             # A choice the person made waits for the sync that is running; another sync needn't.
-            until = time.time() + (300 if args.command in ("setup", "resolve", "allow-delete") else 0)
+            until = time.time() + (300 if args.command in ("setup", "resolve", "allow-delete", "rekey", "disconnect") else 0)
             while True:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -739,8 +884,23 @@ def main():
                 do_sync(config)
             elif args.command == "allow-delete":
                 do_sync(config, allow_delete=True)
+            elif args.command == "disconnect":
+                # The vault, its history and what is in the bucket or repository stay.
+                if bucket_of(config["repo"]):
+                    store("forget", bucket_of(config["repo"]))
+                write("config.json", {"minutes": config.get("minutes", 3)})
+                write("status.json", {})
+            elif args.command in ("rekey", "recovery"):
+                bucket = bucket_of(config["repo"])
+                if not bucket:
+                    raise SyncError("other", "Only a bucket has keys")
+                if args.command == "rekey":
+                    store("connect", bucket, "--key-file", args.key_file or "", "--lang", args.lang)
+                    do_sync(config)
+                elif store("recovery", bucket, "--lang", args.lang)["saved"]:
+                    write("config.json", dict(config, saved=True))
             elif not args.due or due(config):
-                do_sync(config)
+                do_sync(config, quiet=args.due)
         print(json.dumps(status(), ensure_ascii=False))
     except SyncError as e:
         print(json.dumps(status(state="error", error=e.code, message=str(e)), ensure_ascii=False))
