@@ -41,6 +41,8 @@ for m in sheet-side-tabs sheet-pane-prompt claude-sessions better-search side-br
     if [ -f "$f" ]; then put "$f" "$app/mods/$m"; fi
   done
 done
+# The vault's web page editor of earlier versions; the app has its own now.
+rm -f "$app/mods/vault/live.html"
 # The personal mods' words in other languages (the app's own catalogs ship with it).
 mkdir -p "$app/i18n"
 for f in "$here/i18n/"*.json; do put "$f" "$app/i18n"; done

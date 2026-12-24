@@ -125,11 +125,11 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.open", &[req("url"), opt("pane"), opt("key"), opt("top"), opt("keep")], "Prototype (macOS): show a web page over a pane (default: the focused one), or load the URL in the page already there. The page hides while a menu, popup or dialog is open."),
     cmd("browser.status", &[], "Prototype (macOS): each web page over a pane as WebKit has it: URL, title, loading, where it is and whether it is hidden or has the keyboard."),
     cmd("browser.close", &[opt("pane"), opt("key")], "Prototype (macOS): take the web page off a pane (default: the focused one)."),
-    cmd("page.open", &[req("file"), opt("top"), opt("left"), opt("right"), opt("bottom"), opt("zoom"), opt("copy")], "Prototype (macOS), from a mod's run() only: show an HTML file of the app's folder (file: mods/<mod>/page.html) over the mod's pane, clear of the given insets in window px. The page's webkit.messageHandlers.herdr.postMessage(text) arrives in the mod's nextCommand() as page:<text>."),
-    cmd("page.place", &[opt("top"), opt("left"), opt("right"), opt("bottom"), opt("zoom"), opt("hidden"), opt("copy")], "Prototype (macOS), from a mod's run() only: move, zoom or hide the mod's page."),
-    cmd("page.send", &[req("message"), opt("copy")], "Prototype (macOS), from a mod's run() only: call the page's window.herdrReceive(message)."),
-    cmd("page.focus", &[opt("copy")], "Prototype (macOS), from a mod's run() only: give the mod's page the keyboard and make its pane the focused one."),
-    cmd("page.close", &[opt("copy")], "Prototype (macOS), from a mod's run() only: take the mod's page away."),
+    cmd("note.open", &[opt("top"), opt("left"), opt("right"), opt("bottom"), opt("zoom"), opt("copy")], "Prototype, from a mod's run() only: put a Markdown editor (live preview, the app's own drawing) over the mod's pane, clear of the given insets in window px. What it says arrives in the mod's nextCommand() as page:<json>."),
+    cmd("note.place", &[opt("top"), opt("left"), opt("right"), opt("bottom"), opt("zoom"), opt("hidden"), opt("copy")], "Prototype, from a mod's run() only: move, zoom or hide the mod's note editor."),
+    cmd("note.send", &[req("message"), opt("copy")], "Prototype, from a mod's run() only: hand the note editor a message (the note's text, answers about its links)."),
+    cmd("note.focus", &[opt("copy")], "Prototype, from a mod's run() only: give the note editor the keyboard."),
+    cmd("note.close", &[opt("copy")], "Prototype, from a mod's run() only: take the note editor away."),
     cmd("window.untile", &[], "Put a tiled window back where it was before window.tile (macOS)."),
 ];
 

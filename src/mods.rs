@@ -1045,7 +1045,7 @@ pub fn send_command_to(copy: u64, command: &str) -> bool {
     })
 }
 
-/// Proves that a `page.*` command came from a mod's own `run()`: scripts, keys and
+/// Proves that a `note.*` command came from a mod's own `run()`: scripts, keys and
 /// notifications reach the same handler, and a copy's number is easily guessed.
 fn page_token() -> &'static str {
     static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -1055,13 +1055,13 @@ fn page_token() -> &'static str {
     })
 }
 
-/// The copy of the mod that a `page.*` command came from.
+/// The copy of the mod that a `note.*` command came from.
 pub fn page_copy(copy: &Value) -> Option<u64> {
     copy.as_str()?.strip_prefix(page_token())?.strip_prefix(':')?.parse().ok()
 }
 
-/// A message from a mod's own page (webview.rs), to that copy even when it has just been
-/// hidden: the page may be handing over the last typing.
+/// A message from a mod's note editor (live.rs), to that copy even when it has just been
+/// hidden: the editor may be handing over the last typing.
 pub fn send_page_message(copy: u64, message: &str) {
     COMMANDS.with_borrow(|c| {
         if let Some((_, _, tx)) = c.iter().find(|(id, _, _)| *id == copy) {
@@ -1566,8 +1566,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("run", move |a| {
             let name = a.string(0)?.to_owned();
             let mut args = a.get(1).map(from_host).unwrap_or(Value::Null);
-            // A mod's page is its own: the window finds the pane from the copy.
-            if name.starts_with("page.") {
+            // A mod's note editor is its own: the window finds the pane from the copy.
+            if name.starts_with("note.") {
                 if !args.is_object() { args = json!({}); }
                 args["copy"] = json!(format!("{}:{copy}", page_token()));
             }

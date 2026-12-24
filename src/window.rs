@@ -378,6 +378,14 @@ struct Copy {
     error: Option<String>,
 }
 
+/// A note editor over part of its mod's pane.
+struct OpenNote {
+    copy: u64,
+    view: Entity<crate::live::Live>,
+    inset: crate::live::Insets,
+    hidden: bool,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum OverlayKind {
     Dialog,
@@ -539,6 +547,8 @@ pub struct AppWindow {
     terms: HashMap<String, Term>,
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
     copies: HashMap<String, Copy>,
+    /// Note editors over their mods, by slot (live.rs).
+    notes: HashMap<String, OpenNote>,
     overlays: Vec<Overlay>,
     toast_scroll: ScrollHandle,
     folders: BTreeMap<String, Found>,
@@ -687,6 +697,7 @@ impl AppWindow {
             model: Model::default(),
             terms: HashMap::new(),
             copies: HashMap::new(),
+            notes: HashMap::new(),
             overlays: Vec::new(),
             toast_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
@@ -2160,6 +2171,10 @@ impl AppWindow {
     }
 
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
+        // A note being edited: typing goes on there after a dialog or another tab.
+        if let Some(n) = self.notes.get(pane).filter(|n| !n.hidden) {
+            return Some(n.view.read(cx).focus_handle().clone());
+        }
         self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
     }
 
@@ -4359,7 +4374,7 @@ impl AppWindow {
                 self.write_person(|p| p.language = (code != crate::i18n::ENGLISH).then_some(code), window, cx);
             }
             // With a page holding the keyboard, cmd-+/-/0 zoom that page alone.
-            "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" if crate::webview::keyboard_pane().is_some_and(|p| !crate::webview::is_mod_page(&p)) => {
+            "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" if crate::webview::keyboard_pane().is_some() => {
                 let pane = crate::webview::keyboard_pane().unwrap_or_default();
                 let _ = crate::webview::zoom(&pane, name.trim_start_matches("app.zoom_"));
             }
@@ -4428,47 +4443,47 @@ impl AppWindow {
                 }
                 cx.notify();
             }
-            "page.open" | "page.place" | "page.send" | "page.focus" | "page.close" => {
-                // Only a mod's own run() carries its copy (mods.rs), so nothing else reaches its page.
+            "note.open" | "note.place" | "note.send" | "note.focus" | "note.close" => {
+                // Only a mod's own run() carries its copy (mods.rs), so nothing else reaches its editor.
                 let Some((pane, copy)) = a.get("copy").and_then(mods::page_copy)
                     .and_then(|id| self.copies.iter().find(|(_, c)| c.id == id).map(|(pane, _)| (pane.clone(), id)))
                 else {
-                    // A copy closing as it is replaced: its page went with it.
-                    if name == "page.close" { return; }
+                    // A copy closing as it is replaced: its editor went with it.
+                    if name == "note.close" { return; }
                     return self.fail(format!("{name}: only a mod in a pane can use it"));
                 };
                 let number = |key: &str, or: f64| a.get(key).and_then(Value::as_f64).filter(|n| n.is_finite()).unwrap_or(or);
                 let inset = ["top", "left", "right", "bottom"].map(|k| number(k, 0.).max(0.));
-                let zoom = number("zoom", 1.).clamp(0.25, 5.);
-                let done = match name {
-                    "page.open" => {
-                        let file = Self::arg(a, "file").unwrap_or_default();
-                        let mut parts = std::path::Path::new(file).components();
-                        if !file.ends_with(".html") || !parts.all(|p| matches!(p, std::path::Component::Normal(_))) {
-                            Err("file is an .html path inside the app's folder".into())
-                        } else {
-                            crate::webview::open_page(window, &pane, copy, &mods::app_dir().join(file), inset, zoom)
-                        }
+                let zoom = number("zoom", 1.).clamp(0.25, 5.) as f32;
+                match name {
+                    "note.open" => {
+                        let view = cx.new(|cx| crate::live::Live::new(copy, zoom, window, cx));
+                        self.notes.insert(pane, OpenNote { copy, view, inset, hidden: false });
                     }
-                    "page.place" => crate::webview::place_page(&pane, copy, inset, zoom, a.get("hidden").and_then(Value::as_bool) == Some(true)),
-                    "page.send" => {
-                        if let Err(e) = crate::webview::send(&pane, copy, a.get("message").unwrap_or(&Value::Null)) {
-                            return self.fail(format!("{name}: {e}"));
-                        }
-                        return;
-                    }
-                    "page.focus" => {
-                        let done = crate::webview::focus_page(&pane, copy);
-                        if done.is_ok() { self.follow_page(&pane, cx); }
-                        done
-                    }
+                    "note.close" => { self.notes.remove(&pane); }
                     _ => {
-                        if crate::webview::is_mod_page(&pane) { crate::webview::close(&pane); }
-                        Ok(())
+                        let Some(note) = self.notes.get_mut(&pane).filter(|n| n.copy == copy) else {
+                            return self.fail(format!("{name}: this mod has no note open"));
+                        };
+                        let view = note.view.clone();
+                        match name {
+                            "note.place" => {
+                                note.inset = inset;
+                                note.hidden = a.get("hidden").and_then(Value::as_bool) == Some(true);
+                                view.update(cx, |v, cx| v.set_zoom(zoom, cx));
+                            }
+                            "note.focus" => {
+                                let focus = view.read(cx).focus_handle().clone();
+                                focus.focus(window, cx);
+                            }
+                            _ => {
+                                if let Some(message) = a.get("message") {
+                                    view.update(cx, |v, cx| v.receive(message, window, cx));
+                                }
+                                return;
+                            }
+                        }
                     }
-                };
-                if let Err(e) = done {
-                    return self.fail(format!("{name}: {e}"));
                 }
                 cx.notify();
             }
@@ -4503,14 +4518,14 @@ impl AppWindow {
                 return;
             }
             "browser.zoom" => {
-                let Some(pane) = self.browser_pane(a).filter(|p| !crate::webview::is_mod_page(p)) else { return self.fail("browser.zoom: no such pane") };
+                let Some(pane) = self.browser_pane(a) else { return self.fail("browser.zoom: no such pane") };
                 match crate::webview::zoom(&pane, Self::arg(a, "action").unwrap_or_default()) {
                     Ok(z) => return self.answer(Ok(json!({ "zoom": z }))),
                     Err(e) => return self.fail(format!("browser.zoom: {e}")),
                 }
             }
             "browser.go" => {
-                let Some(pane) = self.browser_pane(a).filter(|p| !crate::webview::is_mod_page(p)) else { return self.fail("browser.go: no such pane") };
+                let Some(pane) = self.browser_pane(a) else { return self.fail("browser.go: no such pane") };
                 if let Err(e) = crate::webview::go(&pane, Self::arg(a, "action").unwrap_or_default()) {
                     return self.fail(format!("browser.go: {e}"));
                 }
@@ -4551,7 +4566,7 @@ impl AppWindow {
                 return self.answer(Ok(json!({ "pages": pages, "window": [size.width.as_f32(), size.height.as_f32()], "overlays": self.overlays.len() })));
             }
             "browser.close" => {
-                let Some(pane) = self.browser_pane(a).filter(|p| !crate::webview::is_mod_page(p)) else { return };
+                let Some(pane) = self.browser_pane(a) else { return };
                 crate::webview::close(&pane);
                 cx.notify();
             }
@@ -5732,6 +5747,7 @@ impl AppWindow {
         let in_pane = self.model.tab_of(slot).is_some();
         match self.copies.get(slot) {
             Some(Copy { root: Some(root), inst, .. }) => div()
+                .relative()
                 .size_full()
                 .key_context(key_context("Mod", "mod", &inst.name))
                 .when(in_pane, |d| {
@@ -5759,6 +5775,10 @@ impl AppWindow {
                 // spinners over it, waking only itself (GPUI rebuilds all under a cached
                 // view that changed, so a spinner step would rebuild the mod).
                 .map(|d| if in_overlay { d.h_auto().min_h_0().flex().flex_col().child(root.clone()) } else { d.child(root.clone()) })
+                .when_some(self.notes.get(slot).filter(|n| !n.hidden), |d, n| {
+                    let [top, left, right, bottom] = n.inset.map(|v| px(v as f32));
+                    d.child(div().absolute().top(top).left(left).right(right).bottom(bottom).child(cached(&n.view)))
+                })
                 .into_any_element(),
             Some(Copy { error, inst, .. }) => div()
                 .id(SharedString::from(format!("err-{slot}")))
@@ -6758,8 +6778,8 @@ impl Render for AppWindow {
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
-        crate::webview::retain(|pane, copy| (self.model.tab_of(pane).is_some() || self.shown_chrome().find(pane).is_some())
-            && copy.is_none_or(|id| self.copies.get(pane).is_some_and(|c| c.id == id)));
+        crate::webview::retain(|pane| self.model.tab_of(pane).is_some() || self.shown_chrome().find(pane).is_some());
+        self.notes.retain(|pane, n| self.copies.get(pane).is_some_and(|c| c.id == n.copy));
         // The focus moved by key (pane.go, a new tab): a page holding the keyboard lets go.
         let focus_now = self.model.focused_pane();
         if focus_now != self.web_focus {
@@ -8096,6 +8116,62 @@ export default class Probe extends View {
             assert!(this.copies.contains_key(&slot));
             assert_eq!(super::read_state("test").floats["float"].hidden, Some(false));
         });
+    }
+
+    #[test]
+    fn a_mod_edits_a_note_in_the_apps_editor() {
+        in_own_process("note_editor_over_a_mod");
+    }
+
+    #[gpui::test]
+    fn note_editor_over_a_mod(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("note_editor_over_a_mod") {
+            return;
+        }
+        let probe = r#"
+import { View, div } from "gpui-kit";
+import { nextCommand, run, setShared } from "herdr";
+export default class Probe extends View {
+  init(_, cx) {
+    run("note.open", {top: 20, left: 10});
+    cx.spawn(async () => {
+      for (;;) {
+        const c = await nextCommand();
+        const m = c.startsWith("page:") ? JSON.parse(c.slice(5)) : {t: c};
+        if (m.t === "ready") run("note.send", {message: {t: "open", id: "a", title: "A", text: "x\n"}});
+        if (m.t === "focus") run("note.focus");
+        if (m.t === "hide") run("note.place", {hidden: true});
+        if (m.t === "flush") run("note.send", {message: {t: "flush", n: 7}});
+        if (m.t === "change") setShared("probe.text", m.text);
+        if (m.t === "key") setShared("probe.key", m.key);
+        if (m.t === "flushed") setShared("probe.flushed", m.n);
+      }
+    });
+  }
+  render() { return div().size_full(); }
+}
+"#;
+        let (view, cx) = open_window(cx, "probe", probe, serde_json::from_str(r#"{"id":"probe","type":"block","content":{"mod":"probe"}}"#).unwrap());
+        cx.run_until_parked();
+        let say = |c: &str, cx: &mut gpui::VisualTestContext| {
+            assert!(crate::mods::send_command("probe", c));
+            cx.run_until_parked();
+        };
+        assert_eq!(view.update(cx, |this, _| this.notes.len()), 1);
+        say("focus", cx);
+        cx.simulate_keystrokes("down");
+        cx.simulate_input("- 가");
+        cx.simulate_keystrokes("shift-home cmd-b cmd-s");
+        say("flush", cx);
+        assert_eq!(crate::mods::shared("probe.text"), Some(json!("x\n- **가**")));
+        assert_eq!(crate::mods::shared("probe.key"), Some(json!("cmd-s")));
+        assert_eq!(crate::mods::shared("probe.flushed"), Some(json!(7)));
+        // Hidden, it is neither drawn nor typed in.
+        say("hide", cx);
+        cx.simulate_input("z");
+        say("flush", cx);
+        assert_eq!(crate::mods::shared("probe.text"), Some(json!("x\n- **가**")));
     }
 
     #[test]

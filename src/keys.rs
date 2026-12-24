@@ -308,6 +308,9 @@ pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(ESCAPE_HATCH, ShellAction::new("app.reset"), None),
         KeyBinding::new("escape", ShellAction::new("overlay.close"), Some("Overlay")),
+        // A note's own keys, ahead of the app's while it has the keyboard.
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-b" } else { "ctrl-b" }, crate::live::Bold, Some("LiveNote")),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-i" } else { "ctrl-i" }, crate::live::Italic, Some("LiveNote")),
     ]);
     // The menu bar shows the keys it finds when it's built.
     #[cfg(target_os = "macos")]

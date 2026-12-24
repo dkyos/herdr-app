@@ -3600,6 +3600,7 @@ dependencies = [
  "ttf-parser",
  "uds_windows",
  "unicode-bidi",
+ "unicode-segmentation",
  "windows-sys 0.61.2",
  "winresource",
 ]

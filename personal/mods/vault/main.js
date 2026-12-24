@@ -4,8 +4,8 @@
 //
 // Laid out as Obsidian is: a ribbon, a left sidebar (files, search), the open notes as tabs, and
 // a right sidebar (backlinks, links, outline). Both sidebars drag wider at their edge. A note is
-// read rendered, edited as it is drawn (live.html, made from personal/vault-live, in a web view
-// over the note), or edited as Markdown. ⌘O finds a note, or makes one of that name.
+// read rendered, edited as it is drawn (the app's own editor, src/live.rs, over the note), or
+// edited as Markdown. ⌘O finds a note, or makes one of that name.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list } from "gpui-base";
 import { exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, shared, setShared, tr, checking, home, appHome, pickFolder, nextCommand, run, commands, window } from "herdr";
@@ -24,12 +24,10 @@ const RIBBON = 44;
 const BAR = 38;
 const SIDE = { left: [180, 640], right: [180, 640] };
 const IMAGE_MAX = 8 * 1024 * 1024;
-// exec answers with 8 MiB at most, and base64 takes a third more.
-const LIVE_IMAGE_MAX = 5.9 * 1024 * 1024;
 const STATUS = 24;
 const EDGE = 5;
-// The app has web views for mods (this fork, on a Mac).
-const liveOk = () => window()?.platform === "macos" && commands().some(c => c.name === "page.open");
+// The app has a note editor for mods (this fork).
+const liveOk = () => commands().some(c => c.name === "note.open");
 const HEADING = [26, 23, 20.5, 18.5, 16.5, 15.5];
 // Obsidian's callout types, by color.
 const CALLOUTS = [
@@ -186,7 +184,7 @@ export default class VaultView extends View {
 
   async close() {
     this.watching?.cancel();
-    if (this.page.open) run("page.close");
+    if (this.page.open) run("note.close");
     await this.saving;
     if (!this.dirty || !this.file || !this.editor) return;
     const text = this.noteText(), abs = this.vault.abs(this.file);
@@ -894,7 +892,7 @@ export default class VaultView extends View {
   // The note's text, wherever it is being edited.
   noteText() { return this.liveText ?? this.editor.value(); }
 
-  tell(message) { if (this.page.ready) run("page.send", { message }); }
+  tell(message) { if (this.page.ready) run("note.send", { message }); }
 
   // Hands the open note to the page (as soon as the page is there).
   showLive({ at = null }) {
@@ -930,14 +928,14 @@ export default class VaultView extends View {
     if (m.t === "ready") {
       p.ready = true;
       p.setup = "";
-      this.setUpPage(theme());
+      this.setUpPage();
       if (this.liveText !== null) this.sendNote();
       cx.notify();
       return;
     }
     if (m.t === "flushed") { p.flushes.get(m.n)?.(); return; }
     if (m.t === "press") { if (this.menu) { this.menu = null; cx.notify(); } return; }
-    if (m.t === "focus") { run("page.focus"); return; }
+    if (m.t === "focus") return;
     if (m.t === "key") { this.key({ keystroke: m.key }, cx); return; }
     if (this.liveText === null) return;
     if (m.t === "follow") { this.follow(m.url, cx, m.newTab); return; }
@@ -950,10 +948,6 @@ export default class VaultView extends View {
       if (m.t === "stale" && m.text !== this.disk) { this.conflict = { disk: this.disk }; this.dirty = true; cx.notify(); }
       else this.edited(cx);
     } else if (m.t === "ask") cx.spawn(async (cx) => this.answer(m, cx));
-    else if (m.t === "refused") {
-      this.message = tr("This note can't be edited live; it is open as Markdown instead.");
-      cx.spawn(async (cx) => this.changeMode("edit", cx));
-    }
   }
 
   suggestions(q) {
@@ -978,12 +972,7 @@ export default class VaultView extends View {
         if (text !== null) answer = { text: link.heading ? section(text, link.heading) : text };
       } else if (to && IMAGE.test(to)) {
         const size = Number((await exec("/usr/bin/stat", ["-f", "%z", v.abs(to)]).catch(() => ({ stdout: "" }))).stdout);
-        answer = {};
-        if (size > 0 && size <= LIVE_IMAGE_MAX) {
-          const { code, stdout } = await exec("/usr/bin/base64", ["-i", v.abs(to)]).catch(() => ({ code: 1 }));
-          const type = to.split(".").pop().toLowerCase();
-          if (code === 0) answer = { src: `data:image/${{ jpg: "jpeg", svg: "svg+xml" }[type] ?? type};base64,${stdout.trim()}` };
-        }
+        answer = size > 0 && size <= IMAGE_MAX ? { path: v.abs(to) } : {};
       } else if (to) answer = {};
       if (m.id !== this.page.id) return;
       found[key] = answer;
@@ -991,13 +980,9 @@ export default class VaultView extends View {
     }
   }
 
-  setUpPage(t) {
-    const p = this.page;
-    const names = ["background", "surface", "raised", "popover", "selected", "border", "foreground", "muted", "dim", "accent", "selection", "ansi1", "ansi2", "ansi3", "ansi4", "ansi5"];
-    const vars = Object.fromEntries(names.map(n => [n, t[n]]));
-    const [r, g, b] = [1, 3, 5].map(i => parseInt(String(t.background).slice(i, i + 2), 16));
-    const message = { t: "setup", vars, dark: r * 0.3 + g * 0.6 + b * 0.1 < 128, words: {
-      properties: tr("Properties"), missing: tr("“{name}” isn't in the vault"), source: tr("Edit as Markdown"), row: tr("Add a row"), empty: tr("Write something…") } };
+  setUpPage() {
+    const p = this.page, message = { t: "setup", words: {
+      properties: tr("Properties"), missing: tr("“{name}” isn't in the vault"), empty: tr("Write something…") } };
     const key = JSON.stringify(message);
     if (key === p.setup) return;
     p.setup = key;
@@ -1015,13 +1000,13 @@ export default class VaultView extends View {
     }
     if (!p.inset) return;
     // A page left from before this mod was reloaded knows nothing of this copy.
-    if (!p.open) { p.open = true; run("page.close"); run("page.open", { file: "mods/vault/live.html", ...p.inset }); }
+    if (!p.open) { p.open = true; run("note.close"); run("note.open", { ...p.inset }); }
     const placed = { ...p.inset, hidden: !on }, key = JSON.stringify(placed);
-    if (key !== p.placed) { p.placed = key; run("page.place", placed); }
+    if (key !== p.placed) { p.placed = key; run("note.place", placed); }
     if (!p.ready) return;
-    this.setUpPage(t);
+    this.setUpPage();
     if (p.version !== this.vault.version) { p.version = this.vault.version; if (on) this.tell({ t: "vault", id: p.id }); }
-    if (on && p.focus) { p.focus = false; run("page.focus"); this.tell({ t: "focus", id: p.id }); }
+    if (on && p.focus) { p.focus = false; run("note.focus"); this.tell({ t: "focus", id: p.id }); }
   }
 
   // ── View ───────────────────────────────────────────────────────────────────

@@ -40,6 +40,7 @@ mod terminal;
 mod update;
 mod update_notes;
 mod vt;
+mod live;
 mod webview;
 mod win32_keys;
 mod window;
