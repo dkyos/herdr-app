@@ -557,6 +557,8 @@
     "A private Google Cloud Storage bucket. Notes are encrypted on this Mac before they are uploaded.": "비공개 Google Cloud Storage 버킷. 노트는 이 Mac에서 암호화한 뒤 올립니다.",
     "Key file": "키 파일",
     "Choose a file…": "파일 선택…",
+    "Type the bucket's name first": "버킷 이름을 먼저 입력하세요",
+    "Choose the key file first": "키 파일을 먼저 선택하세요",
     "Connect this vault": "이 vault 연결",
     "The first Mac shows a recovery key to keep. Another Mac asks for it.": "첫 Mac에서는 보관할 복구 키를 보여 주고, 다른 Mac에서는 그 키를 묻습니다.",
     "Connect and turn on sync": "연결하고 동기화 켜기",

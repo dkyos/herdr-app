@@ -1171,13 +1171,16 @@ export default class VaultView extends View {
       row(tr("Bucket"), tr("A private Google Cloud Storage bucket. Notes are encrypted on this Mac before they are uploaded."), input(this.fields.bucket)),
       row(tr("Key file"), this.keyFile?.split("/").pop() ?? tr("The service account's key file (JSON)"),
         this.button(t, "sync-key-file", tr("Choose a file…"), (cx) => cx.spawn(async (cx) => file(cx)), true)),
-      row(tr("Connect this vault"), s?.error ? this.syncText(s) : tr("The first Mac shows a recovery key to keep. Another Mac asks for it."),
+      row(tr("Connect this vault"), this.connectError ?? tr("The first Mac shows a recovery key to keep. Another Mac asks for it."),
         this.syncing === "setup" ? div().flex_none().text_size(12).text_color(t.dim).child(tr("Syncing…"))
           : this.button(t, "sync-connect", tr("Connect and turn on sync"), (cx) => cx.spawn(async (cx) => {
             const bucket = this.fields.bucket.value().trim();
-            if (!bucket || !this.keyFile) return;
+            this.connectError = !bucket ? tr("Type the bucket's name first") : !this.keyFile ? tr("Choose the key file first") : null;
+            if (this.connectError) { cx.notify(); return; }
             await this.sync(["setup", "--vault", this.vault.root, "--bucket", bucket, "--key-file", this.keyFile, "--lang", language()], cx);
             if (shared("vault.sync")?.repo === `gcs:${bucket}`) { this.place = null; this.keyFile = null; this.connected = true; }
+            // Kept here: the old place's next sync says "ok" again.
+            else this.connectError = this.syncText({ ...shared("vault.sync"), configured: true, repo: `gcs:${bucket}` });
             cx.notify();
           }), true)),
     ];

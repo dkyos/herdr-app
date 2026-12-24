@@ -240,6 +240,15 @@ class StoreTest(Bucket, unittest.TestCase):
         self.store.taken = 403
         self.test_two_macs_push_at_the_same_time()
 
+    def test_the_installed_app_is_found(self):
+        self.a.put("n.md", "1\n")
+        self.extra = {"HERDR_STORE_BIN": ""}
+        folder = self.a.home + "/Applications/Herdr.app/Contents/MacOS"
+        os.makedirs(folder)
+        os.symlink(os.path.realpath(APP), folder + "/Herdr")
+        self.ok(self.a.setup())
+        self.assertIn("vault.json", self.store.objects)
+
     def test_an_answer_that_got_lost(self):
         self.pair(n="1\n")
         self.a.put("n.md", "2\n")

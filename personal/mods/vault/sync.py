@@ -128,12 +128,13 @@ def app():
         p = subprocess.run(["/bin/ps", "-o", "ppid=,comm=", "-p", str(pid)], stdout=subprocess.PIPE, universal_newlines=True)
         parent, _, path = p.stdout.strip().partition(" ")
         path = path.strip()
-        if os.path.basename(path) == "herdr-app" and os.path.isabs(path) and os.path.exists(path):
+        if os.path.basename(path) in ("Herdr", "herdr-app") and os.path.isabs(path) and os.path.exists(path):
             return path
         if not parent.isdigit() or int(parent) <= 1:
             break
         pid = int(parent)
-    for path in ("/Applications/Herdr.app/Contents/MacOS/herdr-app", HOME + "/Applications/Herdr.app/Contents/MacOS/herdr-app"):
+    # Where scripts/install-macos and the released app put it.
+    for path in (HOME + "/Applications/Herdr.app/Contents/MacOS/Herdr", "/Applications/Herdr.app/Contents/MacOS/Herdr", HOME + "/.local/bin/herdr-app"):
         if os.path.exists(path):
             return path
     raise SyncError("old-app", "Herdr isn't installed")
