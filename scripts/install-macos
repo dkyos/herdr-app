@@ -3,10 +3,28 @@ set -euo pipefail
 
 [[ $(uname -s) == Darwin ]] || { echo 'This installer requires macOS.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
-cargo build --release --locked
 
 app="$HOME/Applications/Herdr.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$HOME/.local/bin"
+# macOS lets only allowed programs change an installed app. Asked before the long build.
+probe="$app/Contents/MacOS/.install-check"
+if ! (: > "$probe") 2>/dev/null; then
+  cat >&2 <<'HELP'
+Herdr was NOT installed: macOS doesn't let this terminal change installed apps.
+
+  1. Open System Settings > Privacy & Security > App Management
+     (시스템 설정 > 개인정보 보호 및 보안 > 앱 관리), or run:
+       open "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles"
+  2. Turn on the terminal you are using. If it isn't listed, add it with +.
+  3. Quit that terminal completely (Cmd-Q), open it again, and run this again.
+
+A terminal inside Herdr counts as Herdr: use Terminal.app instead.
+HELP
+  exit 1
+fi
+rm -f "$probe"
+
+cargo build --release --locked
 # Replace atomically so installing does not interrupt a running Herdr.
 cp target/release/herdr-app "$app/Contents/MacOS/Herdr.new"
 mv -f "$app/Contents/MacOS/Herdr.new" "$app/Contents/MacOS/Herdr"

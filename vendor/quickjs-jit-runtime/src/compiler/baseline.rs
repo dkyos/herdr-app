@@ -1982,6 +1982,7 @@ pub struct RelocatableCode {
     target: Triple,
     host_publishable: bool,
     clif: String,
+    #[allow(dead_code)] // HERDR: read only with the runtime's own test support.
     machine_disassembly: Option<String>,
     osr_codes: Vec<(crate::runtime::OsrMap, RelocatableCode)>,
 }
