@@ -1,4 +1,4 @@
-// Changes to the vault's files, made as Obsidian makes them: nothing is ever written over, what is
+// Changes to the vault's files, made with care: nothing is ever written over, what is
 // deleted goes to the Mac's Trash, and the links to a file that moves or gets a new name follow it.
 import { exec, readTextFile, writeTextFile } from "herdr";
 import { isNote, noteName } from "./index.js";
@@ -15,7 +15,7 @@ async function sh(command, args) {
 }
 export const exists = async (vault, rel) => (await exec("/bin/test", ["-e", vault.abs(rel)])).code === 0;
 
-// A name as typed, or null when Obsidian couldn't use it: a path, a hidden file, or what would
+// A name as typed, or null when it can't be used: a path, a hidden file, or what would
 // break the links to it (or, for a folder, to what is in it).
 export function cleanName(name) {
   const s = name.trim().normalize("NFC");
@@ -60,7 +60,7 @@ function relative(from, to) {
 }
 
 // Whether a [text](path) link is the real path from its note, as other apps need it to be, rather
-// than one that Obsidian finds by its name.
+// than one that is found by its name.
 const isPath = (link, source, to) => Boolean(link.relative) && link.target.replace(/^\.\//, "").replace(/\.md$/i, "") === relative(dirOf(source), to).replace(/\.md$/i, "");
 
 // What a link has to say to reach `to` from `source`: the name alone where that is enough.
@@ -110,8 +110,8 @@ export async function move(vault, from, to) {
 
 // ── Bookmarks ────────────────────────────────────────────────────────────────
 
-// Obsidian's own list, so a bookmark made here is there too.
-const BOOKMARKS = ".obsidian/bookmarks.json";
+// Kept with the notes, so they go along to another Mac.
+const BOOKMARKS = ".herdr/bookmarks.json";
 
 async function readBookmarks(vault) {
   const text = await readTextFile(vault.abs(BOOKMARKS)).catch(() => null);
@@ -119,7 +119,10 @@ async function readBookmarks(vault) {
   if (!Array.isArray(data.items)) throw new Error("bookmarks.json");
   return { text, data };
 }
-const writeBookmarks = (vault, text, data) => writeTextFile(vault.abs(BOOKMARKS), JSON.stringify(data, null, 2), text);
+const writeBookmarks = async (vault, text, data) => {
+  if (text === null) await sh("/bin/mkdir", ["-p", vault.abs(".herdr")]);
+  await writeTextFile(vault.abs(BOOKMARKS), JSON.stringify(data, null, 2), text);
+};
 const flat = items => items.flatMap(i => i.type === "group" ? flat(i.items ?? []) : [i]);
 
 // The files and folders bookmarked: [{type, path, title}].

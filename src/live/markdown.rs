@@ -1,4 +1,4 @@
-//! What a note's Markdown looks like, line by line: Obsidian's live preview drawn from the
+//! What a note's Markdown looks like, line by line, drawn from the
 //! source itself. Nothing here changes the text. A line's `Shown` is what is drawn of it and
 //! how its places map to the source's; marks are left out unless the selection touches them.
 
@@ -288,7 +288,7 @@ pub fn cells(line: &str) -> Vec<Cell> {
     while i < b.len() {
         match b[i] {
             b'\\' => i += 1,
-            // GitHub and Obsidian split at a bar even inside code, unless it is escaped.
+            // GitHub splits at a bar even inside code, unless it is escaped.
             b'|' => {
                 push(start, i);
                 start = i + 1;

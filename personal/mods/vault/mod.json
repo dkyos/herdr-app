@@ -1,12 +1,12 @@
 {
   "place": "none",
-  "title": "Vault",
+  "title": "Notes",
   "focusable": true,
   "palette": [
-    { "title": "Vault: open notes", "command": "tab.new", "args": { "name": "Vault", "mod": "vault" }, "words": "obsidian notes markdown vault wiki" },
-    { "title": "Vault: today's note", "command": "vault.daily", "words": "obsidian daily note journal today" },
-    { "title": "Vault: find or create a note", "command": "vault.quick", "words": "obsidian note search switch open" },
-    { "title": "Vault: edit or read", "command": "vault.toggle", "words": "obsidian preview reading edit live" },
-    { "title": "Vault: settings", "command": "vault.settings", "words": "obsidian options folder daily template" }
+    { "title": "Notes: open", "command": "tab.new", "args": { "name": "Notes", "mod": "vault" }, "words": "notes markdown vault wiki" },
+    { "title": "Notes: today's note", "command": "vault.daily", "words": "daily note journal today" },
+    { "title": "Notes: find or create a note", "command": "vault.quick", "words": "note search switch open" },
+    { "title": "Notes: edit or read", "command": "vault.toggle", "words": "preview reading edit live" },
+    { "title": "Notes: settings", "command": "vault.settings", "words": "options folder daily template" }
   ]
 }

@@ -1,4 +1,4 @@
-// The vault's index: every file, each note's links (resolved the way Obsidian resolves them) and
+// The vault's index: every file, each note's links (resolved by name, or by path) and
 // so each note's backlinks. One scan with `find` and `grep`, then kept up to date from the
 // watch: a changed note is read again, a removed one dropped.
 import { exec, readTextFile } from "herdr";
@@ -245,7 +245,7 @@ export class Vault {
   }
 }
 
-// Obsidian's tie-break: the same folder as the linking note, then the shortest path.
+// Of several: the same folder as the linking note, then the shortest path.
 function pick(hits, from) {
   if (hits.length <= 1) return hits[0] ?? null;
   const here = dirOf(from ?? "");

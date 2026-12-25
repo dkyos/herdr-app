@@ -58,7 +58,7 @@ test("moving a folder changes only the links that would break", async () => {
   }, ["b", "a/빈"]);
   await files.move(vault, "a", "b/a");
   expect(read("b/a/n.md")).toBe("[[m]] [p](p.png) [밖](../../밖.md)\n");
-  // "a/n" still finds b/a/n, as in Obsidian.
+  // "a/n" still finds b/a/n.
   expect(read("밖.md")).toBe("[[n]] [[a/n]] [n](b/a/n.md)\n");
   expect([...vault.dirs].sort()).toEqual(["b", "b/a", "b/a/빈"]);
 });
@@ -94,14 +94,14 @@ test("copies, new folders and the Trash", async () => {
   expect([...vault.files].some(f => f.startsWith("d 1/"))).toBe(false);
 });
 
-test("bookmarks keep what Obsidian wrote, and follow a move", async () => {
+test("bookmarks keep what else is in their file, and follow a move", async () => {
   await make({ "a.md": "", "f/b.md": "" });
-  put(".obsidian/bookmarks.json", JSON.stringify({ items: [{ type: "group", title: "g", items: [{ type: "file", ctime: 1, path: "f/b.md", title: "비" }] }, { type: "search", query: "x" }], other: 1 }));
+  put(".herdr/bookmarks.json", JSON.stringify({ items: [{ type: "group", title: "g", items: [{ type: "file", ctime: 1, path: "f/b.md", title: "비" }] }, { type: "search", query: "x" }], other: 1 }));
   await files.toggleBookmark(vault, "a.md", false);
   await files.move(vault, "f", "g");
   expect(await files.bookmarks(vault)).toEqual([{ type: "file", path: "g/b.md", title: "비" }, { type: "file", path: "a.md", title: undefined }]);
   await files.toggleBookmark(vault, "g/b.md", false);
-  const data = JSON.parse(read(".obsidian/bookmarks.json"));
+  const data = JSON.parse(read(".herdr/bookmarks.json"));
   expect([data.other, data.items.length, data.items[0].items]).toEqual([1, 3, []]);
 });
 
@@ -114,7 +114,7 @@ test("folders in the index: known ones stay, new ones bring their files", async 
   expect(vault.resolve({ target: "m" }, "a/n.md")).toBe("새/안/m.md");
 });
 
-test("names Obsidian can't use", () => {
+test("names that can't be used", () => {
   for (const [name, want] of [[" 이름 ", "이름"], ["a/b", null], [".a", null], ["", null], ["a#b", null], ["v1.2 (3)", "v1.2 (3)"], ["a:b", null]])
     expect(files.cleanName(name)).toBe(want);
 });
@@ -166,4 +166,10 @@ test("Markdown links with parentheses, titles and <>", async () => {
   expect(relink(text, l => `d/${l.target}`)).toBe("![](d/img%20%281%29.png) [t](d/b.md \"title\") [u](<d/b%20c.md>) [x](https://a.b/(c))");
   await make({ "n.md": text, "b.md": "", "b c.md": "", "img (1).png": "" });
   expect(["b.md", "b c.md", "img (1).png"].map(f => vault.backlinks(f).length)).toEqual([1, 1, 1]);
+});
+
+test("the first bookmark makes the list", async () => {
+  await make({ "a.md": "" });
+  await files.toggleBookmark(vault, "a.md", false);
+  expect((await files.bookmarks(vault)).map(b => b.path)).toEqual(["a.md"]);
 });

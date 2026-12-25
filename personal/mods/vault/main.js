@@ -1,14 +1,15 @@
-// Vault: an Obsidian vault in a Herdr pane. The vault stays plain Markdown on disk, so Obsidian
-// can keep it open at the same time: notes are saved only over the text they were read as, and a
-// note changed elsewhere is reloaded (or, with unsaved typing, offered both ways).
+// Notes: a folder of Markdown notes (a "vault" in this code) in a Herdr pane. It stays plain files
+// on disk, which other programs can change at the same time: notes are saved only over the text
+// they were read as, and a note changed elsewhere is reloaded (or, with unsaved typing, offered
+// both ways).
 //
-// Laid out as Obsidian is: a ribbon, a left sidebar (files, search), the open notes as tabs, and
+// A ribbon, a left sidebar (files, search), the open notes as tabs, and
 // a right sidebar (backlinks, links, outline). Both sidebars drag wider at their edge. A note is
 // read rendered, edited as it is drawn (the app's own editor, src/live.rs, over the note), or
 // edited as Markdown. ⌘O finds a note, or makes one of that name.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list } from "gpui-base";
-import { exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, shared, setShared, tr, checking, home, appHome, pickFolder, language, pickFiles, nextCommand, run, commands, window } from "herdr";
+import { exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, shared, setShared, tr, checking, appHome, pickFolder, language, pickFiles, nextCommand, run, commands, window } from "herdr";
 import { Vault, hidden, isNote, noteName } from "./index.js";
 import { cleanName, freeName, makeFolder, duplicate, trash, move, movedTo, bookmarks, toggleBookmark } from "./files.js";
 import { headings, lineAt, blocks, inlineMarkdown, properties, section, IMAGE, mdTarget, linksIn } from "./parse.js";
@@ -29,7 +30,7 @@ const EDGE = 5;
 // The app has a note editor for mods (this fork).
 const liveOk = () => commands().some(c => c.name === "note.open");
 const HEADING = [26, 23, 20.5, 18.5, 16.5, 15.5];
-// Obsidian's callout types, by color.
+// The callout types, by color.
 const CALLOUTS = [
   ["ansi4", ["note", "info", "todo", "abstract", "summary", "tldr"]],
   ["ansi2", ["tip", "hint", "important", "success", "check", "done"]],
@@ -56,28 +57,14 @@ const store = {
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 
-// The vaults Obsidian knows on this Mac, the one open or opened last first.
-async function obsidianVaults() {
-  const text = await readTextFile(`${home()}/Library/Application Support/obsidian/obsidian.json`).catch(() => null);
-  try {
-    const vaults = Object.values(JSON.parse(text ?? "{}").vaults ?? {});
-    vaults.sort((a, b) => (b.open === true) - (a.open === true) || (b.ts ?? 0) - (a.ts ?? 0));
-    return vaults.map(v => v.path).filter(Boolean);
-  } catch { return []; }
-}
-
-// How a folder's files can be ordered, as in Obsidian.
+// How a folder's files can be ordered.
 const SORTS = {
   name: "Name (A to Z)", "name-down": "Name (Z to A)",
   changed: "Changed (new to old)", "changed-up": "Changed (old to new)",
   made: "Created (new to old)", "made-up": "Created (old to new)",
 };
 
-async function readJson(path) {
-  try { return JSON.parse(await readTextFile(path) ?? "null"); } catch { return null; }
-}
-
-// Obsidian's daily-note names: the YYYY / MM / DD tokens (and dddd/ddd for the weekday).
+// Daily notes' names: the YYYY / MM / DD tokens (and dddd/ddd for the weekday).
 function formatDate(format, d) {
   const pad = n => String(n).padStart(2, "0");
   const days = ["일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"];
@@ -114,7 +101,7 @@ export default class VaultView extends View {
     this.liveText = null;   // the note's text while it is edited live, else the editor has it
     this.page = { open: false, ready: false, rev: 0, n: 0, key: Math.random().toString(36).slice(2), flushes: new Map(), placed: "", setup: "" };
     this.mode = this.startMode();
-    this.side = store.get("side", null);     // null until Obsidian's own layout is read
+    this.side = store.get("side", false);
     this.leftOpen = store.get("leftOpen", true);
     this.leftTab = "files";
     this.rightTab = store.get("rightTab", "backlinks");
@@ -122,7 +109,7 @@ export default class VaultView extends View {
     this.menu = null;       // {rel, x, y, sub}: the files' right-click menu
     this.pressed = null;    // what a right click was on, until the menu opens
     this.ask = null;        // {kind: "name" | "folder" | "sure", …}: what a menu's choice still needs
-    this.marks = [];        // Obsidian's bookmarks
+    this.marks = [];        // the bookmarks
     this.answerInput = InputState.new({ placeholder: "" });
     this.answerInput.on("change", (_e, cx) => { if (this.ask) { this.ask.at = 0; this.ask.error = null; } cx.notify(); });
     this.answerInput.on("submit", (_e, cx) => this.answerAsk(cx));
@@ -149,26 +136,13 @@ export default class VaultView extends View {
     this.search.on("submit", (_e, cx) => this.pick(cx));
     this.showSettings = false;
     this.loaded = false;    // the vault is read and its last note open
-    this.known = [];        // vaults Obsidian knows, for the settings
+    this.known = [];        // folders opened before, for the settings
     this.fields = null;     // the settings' inputs, made when first shown
     if (checking()) return;
     cx.spawn(async (cx) => {
       this.given = props()?.vault;
-      const root = this.given || store.get("vault", null) || (await obsidianVaults())[0];
+      const root = this.given || store.get("vault", null);
       if (root) this.openVault(root, cx); else cx.notify();
-    });
-    // What the sidebar asked for before this copy was ready (render() wakes it).
-    cx.spawn(async (cx) => {
-      for (;;) {
-        await new Promise(resolve => { this.wake = resolve; });
-        if (this.wanted) { const mode = this.wanted; this.wanted = null; await this.changeMode(mode, cx); }
-        if (this.asked) { const args = this.asked; this.asked = null; await this.sync(args, cx); }
-        const request = shared("vault.request");
-        if (!request) continue;
-        setShared("vault.request", null);
-        if (Date.now() - request.at < 60000) await this.command(request.command, cx);
-        cx.notify();
-      }
     });
     cx.spawn(async (cx) => {
       for (;;) {
@@ -180,13 +154,37 @@ export default class VaultView extends View {
     });
   }
 
+  // Does what render() or a click can't wait for, in this mod's own turn: a promise settled in
+  // render() goes on in whichever mod is drawn next, and run() and the storage would be that mod's.
+  wake() {
+    if (this.waking) return;
+    this.waking = true;
+    run("vault.wake");
+  }
+
+  async catchUp(cx) {
+    this.waking = false;
+    if (this.wanted) { const mode = this.wanted; this.wanted = null; await this.changeMode(mode, cx); }
+    if (this.asked) { const args = this.asked; this.asked = null; await this.sync(args, cx); }
+    if (!this.loaded) return;
+    // Closed in the sidebar while the notes were out of sight.
+    const closed = shared("vault.closed") ?? [], request = shared("vault.request");
+    if (closed.length) setShared("vault.closed", null);
+    if (request) setShared("vault.request", null);
+    for (const rel of closed) await this.command(`close:${rel}`, cx);
+    if (request && Date.now() - request.at < 60000) await this.command(request.command, cx);
+  }
+
   async command(c, cx) {
+    if (c === "wake") { await this.catchUp(cx); return; }
     if (c === "focus" && this.liveText !== null && !this.showSettings && !this.switcher) this.focusPage();
     else if (c === "focus") (this.file && this.mode === "edit" && !this.showSettings ? this.editor : this.handle)?.focus();
     else if (c === "quick") this.openSwitcher();
     else if (c === "daily") await this.daily(cx);
     else if (c === "toggle") await this.toggleMode(cx);
     else if (c === "settings") this.openSettings(cx);
+    else if (c.startsWith("open:")) await this.openNote(c.slice(5), cx, { newTab: true });
+    else if (c.startsWith("close:")) { const i = this.tabs.indexOf(c.slice(6)); if (i >= 0) await this.closeTab(i, cx); this.publishTabs(); }
   }
 
   async close() {
@@ -207,8 +205,8 @@ export default class VaultView extends View {
     this.watching?.cancel();
     const vault = this.vault = new Vault(root);
     if (!this.given) store.set("vault", root);
+    if (!this.given) store.set("known", [root, ...store.get("known", []).filter(p => p !== root)].slice(0, 8));
     this.loaded = false;
-    this.settings = this.dailySettings = null;
     this.fields = null;
     this.tree = null;
     cx.spawn(async (cx) => {
@@ -216,12 +214,9 @@ export default class VaultView extends View {
         await vault.scan();
         if (this.vault !== vault) return;
         cx.notify();
-        const [app, marks, daily, layout] = await Promise.all([readJson(`${root}/.obsidian/app.json`), bookmarks(vault), readJson(`${root}/.obsidian/daily-notes.json`), readJson(`${root}/.obsidian/workspace.json`)]);
+        const marks = await bookmarks(vault);
         if (this.vault !== vault) return;
-        this.settings = app ?? {};
         this.marks = marks;
-        this.dailySettings = daily ?? {};
-        this.obsidianLayout(layout ?? {});
         await this.loadTimes();
         if (this.vault !== vault) return;
         const saved = store.get(`tabs:${root}`, null), last = (this.given && props()?.note) || store.get(`last:${root}`, null); // `note`: opened with the tab
@@ -244,18 +239,16 @@ export default class VaultView extends View {
     cx.notify();
   }
 
-  // What isn't set here starts as it is in Obsidian: the sidebars' widths, whether the right one
-  // is open, and the files' order.
-  obsidianLayout(w) {
-    const clamp = (side, px) => Math.max(SIDE[side][0], Math.min(SIDE[side][1], px));
-    for (const side of ["left", "right"]) if (!this.widths[side]) this.widths[side] = clamp(side, w[side]?.width ?? 290);
-    if (this.side === null) this.side = w.right ? w.right.collapsed !== true : true;
-    const explorer = node => node?.state?.type === "file-explorer" ? node.state.state?.sortOrder
-      : (node?.children ?? []).map(explorer).find(Boolean);
-    this.descending = store.get("descending", explorer(w.left) === "alphabeticalReverse");
-  }
-
   // ── Tabs ───────────────────────────────────────────────────────────────────
+
+  // The open notes, for the sidebar's list.
+  publishTabs() {
+    const now = { list: this.tabs.filter(Boolean), at: this.file }, text = JSON.stringify(now);
+    // Compared with what this copy said, not with what is there: two copies would take turns forever.
+    if (text === this.published) return;
+    this.published = text;
+    setShared("vault.tabs", now);
+  }
 
   saveTabs() { store.set(`tabs:${this.vault.root}`, { list: this.tabs.filter(Boolean) }); }
 
@@ -304,7 +297,7 @@ export default class VaultView extends View {
   closeSwitcher() { this.switcher = false; this.search.set_value(""); this.query = ""; this.at = 0; if (this.liveText !== null) this.focusPage(); else this.handle.focus(); }
 
   searchText(cx) {
-    // As in Obsidian: path:"folder" keeps the search in there.
+    // path:"folder" keeps the search in there.
     const [, dir = "", rest] = /^(?:path:"([^"]*)"\s*)?(.*)$/.exec(this.find.value().trim());
     const q = rest.trim(), vault = this.vault, seq = this.findSeq = (this.findSeq ?? 0) + 1;
     if (q.length < 2) { this.found = null; cx.notify(); return; }
@@ -390,18 +383,13 @@ export default class VaultView extends View {
 
   // ── Settings ───────────────────────────────────────────────────────────────
 
-  // This vault's own choices, kept by Herdr: Obsidian's files are only read. An empty one
-  // follows Obsidian.
+  // This vault's own choices, kept by Herdr.
   get own() { return store.get(`settings:${this.vault?.root}`, {}); }
   setOwn(change) { store.set(`settings:${this.vault.root}`, { ...this.own, ...change }); }
 
   dailyConfig() {
-    const own = this.own, theirs = this.dailySettings ?? {};
-    return {
-      folder: own.dailyFolder || theirs.folder || "",
-      format: own.dailyFormat || theirs.format || "YYYY-MM-DD",
-      template: own.dailyTemplate || theirs.template || "",
-    };
+    const own = this.own;
+    return { folder: own.dailyFolder || "", format: own.dailyFormat || "YYYY-MM-DD", template: own.dailyTemplate || "" };
   }
 
   dailyPath() {
@@ -476,25 +464,25 @@ export default class VaultView extends View {
     this.makeFields();
     this.showSettings = true;
     this.handle.focus();
-    cx.spawn(async (cx) => { this.known = await obsidianVaults(); cx.notify(); });
+    this.known = store.get("known", []);
   }
 
   // Inputs can't be made while rendering: made when the settings open, and again for a new vault.
   makeFields() {
     if (this.fields || !this.vault || !this.loaded) return;
-    const own = this.own, theirs = this.dailySettings ?? {};
+    const own = this.own;
     const field = (key, placeholder) => {
       const input = InputState.new({ value: own[key] ?? "", placeholder });
       input.on("change", (_e, cx) => { this.setOwn({ [key]: input.value().trim() }); cx.notify(); });
       return input;
     };
     this.fields = {
-      dailyFolder: field("dailyFolder", theirs.folder || tr("Top of the vault")),
-      dailyFormat: field("dailyFormat", theirs.format || "YYYY-MM-DD"),
-      dailyTemplate: field("dailyTemplate", theirs.template || tr("None")),
-      repo: InputState.new({ value: "obsidian-vault", placeholder: tr("Repository name") }),
+      dailyFolder: field("dailyFolder", tr("Top of the vault")),
+      dailyFormat: field("dailyFormat", "YYYY-MM-DD"),
+      dailyTemplate: field("dailyTemplate", tr("None")),
+      repo: InputState.new({ value: "notes", placeholder: tr("Repository name") }),
       bucket: InputState.new({ value: "", placeholder: tr("Bucket name") }),
-      newFolder: field("newFolder", this.settings?.newFileFolderPath || tr("Top of the vault")),
+      newFolder: field("newFolder", tr("Top of the vault")),
     };
   }
 
@@ -554,7 +542,7 @@ export default class VaultView extends View {
   }
 
   // How a folder's files are ordered: its own choice, else that of the folder around it. "" is the
-  // vault's. Folders come first and always go by name, as in Obsidian.
+  // vault's. Folders come first and always go by name.
   get sorts() { return this.sortsOf?.root === this.vault.root ? this.sortsOf.map : (this.sortsOf = { root: this.vault.root, map: store.get(`sorts:${this.vault.root}`, {}) }).map; }
   set sorts(map) { this.sortsOf = { root: this.vault.root, map }; store.set(`sorts:${this.vault.root}`, map); }
 
@@ -620,7 +608,7 @@ export default class VaultView extends View {
     }
     if (push && this.file && this.file !== rel) { this.back.push(this.file); this.forward = []; }
     if (rel !== this.file) {
-      // A note already open shows its tab; otherwise it takes this tab's place, as in Obsidian.
+      // A note already open shows its tab; otherwise it takes this tab's place.
       const had = this.tabs.indexOf(rel);
       if (tab !== null) this.tabAt = tab;
       else if (had >= 0) this.tabAt = had;
@@ -830,13 +818,13 @@ export default class VaultView extends View {
     cx.notify();
   }
 
-  // Where a new note goes: Obsidian's "Default location for new notes".
+  // Where a new note goes.
   newPath(name) {
     const clean = name.trim().replace(/\.md$/i, "").replace(/[\\:*?"<>|]/g, "-");
     if (clean.includes("/")) return `${clean}.md`;
     const own = this.own;
-    const where = own.newIn || this.settings?.newFileLocation;
-    const dir = where === "folder" ? (own.newFolder || this.settings?.newFileFolderPath || "").replace(/^\/|\/$/g, "")
+    const where = own.newIn;
+    const dir = where === "folder" ? (own.newFolder || "").replace(/^\/|\/$/g, "")
       : where === "current" && this.file ? dirOf(this.file) : "";
     return `${dir ? dir + "/" : ""}${clean}.md`;
   }
@@ -895,7 +883,7 @@ export default class VaultView extends View {
         const { link, to } = vault.resolveRaw(decodeURIComponent(url.slice(6)), from);
         if (to) await this.openNote(to, cx, { heading: link.heading, newTab });
         else if (link.target) await this.create(this.newPath(link.target), "", cx);
-      } else if (/^(https?|mailto|obsidian):/i.test(url)) {
+      } else if (/^(https?|mailto):/i.test(url)) {
         await exec("open", [url]).catch(() => {});
       } else {
         const dest = mdTarget(url.replace(/^file:\/\//, ""));
@@ -913,7 +901,7 @@ export default class VaultView extends View {
   }
 
   // The settings' choice; its handler has no context to wait in.
-  setMode(mode) { store.set("mode", mode); if (this.file) { this.wanted = mode; this.wake?.(); } else this.mode = mode; }
+  setMode(mode) { store.set("mode", mode); if (this.file) { this.wanted = mode; this.wake(); } else this.mode = mode; }
 
   startMode() { const mode = store.get("mode", "live"); return mode === "live" && !liveOk() ? "edit" : mode; }
   editMode() { return this.startMode() !== "read" ? this.startMode() : liveOk() ? "live" : "edit"; }
@@ -959,7 +947,7 @@ export default class VaultView extends View {
 
   sendNote() {
     const p = this.page, props = properties(this.liveText);
-    const wide = this.settings?.readableLineLength === false || props.some(([k, v]) => /^cssclass(es)?$/.test(k) && v.includes("wide-page"));
+    const wide = props.some(([k, v]) => /^cssclass(es)?$/.test(k) && v.includes("wide-page"));
     p.rev = 0;
     this.tell({ t: "open", id: p.id, title: noteName(this.file), text: this.liveText, wide, at: p.at });
     p.at = null;
@@ -1068,7 +1056,9 @@ export default class VaultView extends View {
   render() {
     const t = theme();
     const font = settings();
-    if (shared("vault.request") && this.loaded) this.wake?.();
+    const closed = shared("vault.closed")?.length;
+    if (this.loaded && (closed || shared("vault.request"))) this.wake();
+    if (this.loaded && !closed) this.publishTabs();
     const root = v_flex().id("vault").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
       .track_focus(this.handle)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
@@ -1149,7 +1139,7 @@ export default class VaultView extends View {
   empty(t) {
     return v_flex().flex_1().items_center().justify_center().gap(12).text_color(t.muted)
       .child(div().text_size(15).font_semibold().text_color(t.foreground).child(tr("No vault yet")))
-      .child(div().child(tr("Pick the folder of an Obsidian vault (or any folder of notes).")))
+      .child(div().child(tr("Pick a folder of Markdown notes.")))
       .child(this.button(t, "vault-pick", tr("Choose a folder…"), (cx) => cx.spawn(async (cx) => this.pickVault(cx)), true));
   }
 
@@ -1170,13 +1160,12 @@ export default class VaultView extends View {
     const input = state => Input.new(state).w(220).h(28).px(9).rounded(7).border_1().border_color(t.border).bg(t.surface)
       .text_size(12.5).text_color(t.foreground);
     const others = this.known.filter(p => p !== v.root);
-    const obsidian = tr("Same as Obsidian");
     return v_flex().flex_1().min_w(0).h_full().min_h(0)
       .child(h_flex().h(36).flex_none().px(16).items_center().justify_between().border_b(1).border_color(t.border)
-        .child(div().font_semibold().child(tr("Vault settings")))
+        .child(div().font_semibold().child(tr("Notes settings")))
         .child(this.button(t, "vault-settings-done", tr("Done"), (cx) => { this.showSettings = false; cx.notify(); }, true)))
       .child(div().id("vault-settings").flex_1().min_h(0).overflow_y_scrollbar().px(28).pb(28).child(v_flex().w_full().max_w(680)
-        .child(heading(tr("Vault")))
+        .child(heading(tr("Notes folder")))
         .child(row(v.root.split("/").pop(), v.root,
           this.button(t, "vault-change", tr("Choose a folder…"), (cx) => cx.spawn(async (cx) => this.pickVault(cx)), true)))
         .children(others.map((path, i) => row(path.split("/").pop(), path,
@@ -1187,18 +1176,20 @@ export default class VaultView extends View {
         .child(row(tr("Notes open for"), null, choice("mode", this.startMode(), [...(liveOk() ? [["live", tr("Live editing")]] : []), ["edit", tr("Editing")], ["read", tr("Reading")]], m => this.setMode(m))))
         .child(row(tr("Links and outline"), tr("The panel at the right of a note, in a wide enough pane"),
           choice("side", this.side, [[true, tr("Show")], [false, tr("Hide")]], s => { this.side = s; store.set("side", s); })))
+        .child(row(tr("Ask before deleting"), tr("What is deleted goes to the Trash. A folder with files in it is always asked about."),
+          choice("ask-delete", own.askDelete === true, [[true, tr("On")], [false, tr("Off")]], askDelete => this.setOwn({ askDelete }))))
         .child(heading(tr("New notes")))
-        .child(row(tr("Where new notes go"), null, choice("new", own.newIn ?? "",
-          [["", obsidian], ["root", tr("Top of the vault")], ["current", tr("Beside the open note")], ["folder", tr("A folder")]],
+        .child(row(tr("Where new notes go"), null, choice("new", own.newIn || "root",
+          [["root", tr("Top of the vault")], ["current", tr("Beside the open note")], ["folder", tr("A folder")]],
           newIn => this.setOwn({ newIn }))))
         .when(own.newIn === "folder", el => el.child(row(tr("Folder for new notes"), null, input(f.newFolder))))
         .child(heading(tr("Daily notes")))
-        .child(row(tr("Folder"), tr("Empty: the same as Obsidian"), input(f.dailyFolder)))
+        .child(row(tr("Folder"), tr("Empty: the top of the vault"), input(f.dailyFolder)))
         .child(row(tr("Name format"), tr("YYYY, MM, DD and dddd (weekday)"), input(f.dailyFormat)))
         .child(row(tr("Template note"), tr("Its path in the vault"), input(f.dailyTemplate)))
         .child(row(tr("Today's note"), this.dailyPath(),
           this.button(t, "vault-settings-daily", tr("Open"), (cx) => cx.spawn(async (cx) => this.daily(cx)), true)))
-        .child(div().mt(14).text_size(11.5).text_color(t.dim).child(tr("Kept in Herdr. Obsidian's own settings aren't changed.")))));
+        .child(div().mt(14).text_size(11.5).text_color(t.dim).child(tr("These settings are kept on this Mac.")))));
   }
 
   syncRows(t, row, choice, input) {
@@ -1288,7 +1279,7 @@ export default class VaultView extends View {
   }
 
   // From a choice, whose handler has no context to wait in.
-  syncSet(args) { this.asked = args; this.wake?.(); }
+  syncSet(args) { this.asked = args; this.wake(); }
 
   button(t, id, label, onClick, solid = false) {
     return div().id(id).px(10).h(26).flex().items_center().rounded(6).cursor_pointer().text_size(12)
@@ -1320,15 +1311,9 @@ export default class VaultView extends View {
       .child(this.tool(t, "ribbon-left", "sidebar", this.leftOpen ? tr("Hide the left sidebar") : tr("Show the left sidebar"), () => this.toggleLeft()))
       .child(this.tool(t, "ribbon-find", "search", tr("Find or create a note (⌘O)"), () => this.openSwitcher()))
       .child(this.tool(t, "ribbon-daily", "calendar", tr("Today's note"), (cx) => cx.spawn(async (cx) => this.daily(cx))))
-      .child(this.tool(t, "ribbon-obsidian", "gem", tr("Open in Obsidian"), () => this.openInObsidian()))
       .child(div().flex_1())
-      .child(this.tool(t, "ribbon-settings", "settings", tr("Vault settings"),
+      .child(this.tool(t, "ribbon-settings", "settings", tr("Notes settings"),
         (cx) => { if (this.showSettings) this.showSettings = false; else this.openSettings(cx); }, this.showSettings));
-  }
-
-  openInObsidian() {
-    const url = this.file ? this.obsidianUrl(this.file) : "obsidian://open";
-    exec("open", [url]).catch(() => {});
   }
 
   left(t) {
@@ -1401,7 +1386,7 @@ export default class VaultView extends View {
 
   // ── The files' right-click menu ────────────────────────────────────────────
 
-  // Obsidian's, for a folder, a file or (rel "") the vault itself. null: a line between.
+  // For a folder, a file or (rel "") the vault itself. null: a line between.
   menuItems(rel) {
     const v = this.vault, dir = rel === "" || v.dirs.has(rel), note = !dir && isNote(rel);
     const copy = text => (cx) => { cx.write_to_clipboard(text); };
@@ -1419,13 +1404,10 @@ export default class VaultView extends View {
       { label: `‹ ${tr("Copy path")}`, stay: true, act: () => { this.menu = { ...this.menu, sub: false }; } }, null,
       { label: tr("From the vault"), act: copy(rel) },
       { label: tr("From the Mac's top folder"), act: copy(v.abs(rel)) },
-      { label: tr("As an Obsidian link"), act: copy(this.obsidianUrl(rel)) },
     ];
     const into = [
       { label: tr("New note"), act: () => this.askName("note", rel) },
       { label: tr("New folder"), act: () => this.askName("mkdir", rel) },
-      { label: tr("New canvas"), act: () => this.askName("canvas", rel) },
-      { label: tr("New base"), act: () => this.askName("base", rel) },
     ];
     const marked = this.marks.some(m => m.path === rel);
     const reveal = { label: tr("Show in Finder"), act: () => open(rel ? ["-R", v.abs(rel)] : [v.root]) };
@@ -1446,15 +1428,13 @@ export default class VaultView extends View {
       null,
       { label: tr("Copy path"), more: true, stay: true, act: () => { this.menu = { ...this.menu, sub: true }; } },
       null,
-      ...(dir ? [] : note ? [{ label: tr("Open in Obsidian"), act: () => open([this.obsidianUrl(rel)]) }] : [{ label: tr("Open in its app"), act: () => open([v.abs(rel)]) }]),
+      ...(dir || note ? [] : [{ label: tr("Open in its app"), act: () => open([v.abs(rel)]) }]),
       reveal,
       null,
       { label: tr("Rename…"), act: () => this.askName("rename", rel) },
       { label: tr("Delete"), danger: true, act: (cx) => this.askDelete(rel, dir, cx) },
     ];
   }
-
-  obsidianUrl(rel) { return `obsidian://open?path=${encodeURIComponent(this.vault.abs(rel))}`; }
 
   openMenu(e, cx) {
     const rel = this.pressed;
@@ -1510,20 +1490,20 @@ export default class VaultView extends View {
 
   askName(what, rel) {
     const base = rel.split("/").pop(), dot = base.lastIndexOf("."), dir = what !== "rename" || this.vault.dirs.has(rel);
-    const ext = what === "rename" ? (dir || dot <= 0 ? "" : base.slice(dot)) : { note: ".md", canvas: ".canvas", base: ".base" }[what] ?? "";
+    const ext = what === "rename" ? (dir || dot <= 0 ? "" : base.slice(dot)) : what === "note" ? ".md" : "";
     const value = what === "rename" ? base.slice(0, base.length - ext.length) : tr("Untitled");
-    const title = { note: tr("New note"), mkdir: tr("New folder"), canvas: tr("New canvas"), base: tr("New base"), rename: tr("Rename…") }[what];
+    const title = { note: tr("New note"), mkdir: tr("New folder"), rename: tr("Rename…") }[what];
     this.startAsk({ kind: "name", what, rel, ext, title, where: what === "rename" ? dirOf(rel) : rel }, value);
   }
 
   askFolder(rel, dir) { this.startAsk({ kind: "folder", rel, dir, title: tr("Move “{name}” to…", { name: isNote(rel) ? noteName(rel) : rel.split("/").pop() }) }, ""); }
 
-  // As Obsidian is set: straight to the Trash, or asked first. A folder with something in it is
+  // As it is set: straight to the Trash, or asked first. A folder with something in it is
   // always asked about.
   askDelete(rel, dir, cx) {
     const n = dir ? [...this.vault.files].filter(f => f.startsWith(rel + "/")).length : 0;
     this.startAsk({ kind: "sure", rel, dir, n, title: tr("Move “{name}” to the Trash?", { name: isNote(rel) ? noteName(rel) : rel.split("/").pop() }) }, "");
-    if (!n && this.settings?.promptDelete === false) this.answerAsk(cx);
+    if (!n && !this.own.askDelete) this.answerAsk(cx);
   }
 
   startAsk(ask, value) {
@@ -1579,16 +1559,9 @@ export default class VaultView extends View {
       }
       const free = await freeName(v, ask.where, name, ask.ext);
       if (ask.what === "mkdir") await makeFolder(v, free);
-      else if (ask.what !== "note") {
-        const text = ask.what === "canvas" ? "{}" : "views:\n  - type: table\n    name: Table\n";
-        await writeTextFile(v.abs(free), text, null);
-        await v.update([v.abs(free)], async () => text);
-      }
       this.ask = null;
       this.reveal(ask.what === "mkdir" ? `${free}/x` : free);
       if (ask.what === "note") await this.create(free, "", cx);
-      // Only Obsidian draws these.
-      else if (ask.what !== "mkdir") await exec("/usr/bin/open", [this.obsidianUrl(free)]).catch(() => {});
     });
   }
 
@@ -1670,7 +1643,7 @@ export default class VaultView extends View {
           .child(this.button(t, "ask-ok", ask.kind === "sure" ? tr("Move to Trash") : ask.what === "rename" ? tr("Rename") : tr("Create"), (cx) => this.answerAsk(cx), true)))));
   }
 
-  // ⌘O: Obsidian's quick switcher.
+  // ⌘O: the quick switcher.
   switcherBox(t) {
     const hits = this.results();
     return div().id("vault-switcher-back").absolute().inset_0().bg("#00000066").flex().justify_center().items_start().pt(70)
@@ -1820,8 +1793,8 @@ export default class VaultView extends View {
 
   readView(t) {
     const { list, props, text } = this.reading();
-    // Obsidian's readable line length, unless the note asks for a wide page.
-    const wide = this.settings?.readableLineLength === false || props.some(([k, v]) => /^cssclass(es)?$/.test(k) && v.includes("wide-page"));
+    // A readable line length, unless the note asks for a wide page.
+    const wide = props.some(([k, v]) => /^cssclass(es)?$/.test(k) && v.includes("wide-page"));
     const column = child => h_flex().w_full().flex_none().justify_center().child(div().w_full().min_w(0).when(!wide, el => el.max_w(740)).child(child));
     return v_flex().id(`vault-read-${this.file}`).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.readScroll).font_family(READ_FONT).px(32).pt(24).pb(80).gap(10)
       .child(column(div().pb(8).text_size(28).line_height("38px").font_semibold().child(this.title())))
@@ -1866,8 +1839,7 @@ export default class VaultView extends View {
       .when(editing && liveOk(), el => el.child(this.tool(t, "vault-source", "code", this.mode === "live" ? tr("Edit as Markdown") : tr("Live editing"), (cx) => {
         const mode = this.mode === "live" ? "edit" : "live";
         cx.spawn(async (cx) => this.changeMode(mode, cx));
-      }, this.mode === "edit")))
-      .child(this.tool(t, "vault-obsidian", "external", tr("Open in Obsidian"), () => this.openInObsidian()));
+      }, this.mode === "edit")));
     const body = this.mode === "live"
       ? div().id("vault-live").flex_1().min_h(0).w_full().on_size_change((size, cx) => { this.body = size; cx.notify(); })
       : editing

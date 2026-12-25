@@ -6,6 +6,7 @@
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, tr, watchFolder, window, checking, layoutOptions } from "herdr";
+import { isNotesTab } from "./vault.js";
 import { changeFolder, fileSpace, folderData, foldersOf, newSpaceIn, settlePending } from "./folders.js";
 
 // Same rule as the tab bar (sheet-tabs): a tab Herdr named (unnamed, or after its
@@ -758,7 +759,7 @@ export class SpaceList {
   // A space's tabs (settled ones stay put away), each shown by clicking it: tab.select
   // also brings its space forward.
   tabRows({ w, tree }, t, ps) {
-    const tabs = (w.tabs ?? []).filter(c => !c.settled);
+    const tabs = (w.tabs ?? []).filter(c => !c.settled && !isNotesTab(c.id, ps));
     const indent = tree ? 52 : 32;
     return tabs.map(c => {
       const lead = ps.find(p => p.tab === c.id && p.program?.agent) ?? ps.find(p => p.tab === c.id);

@@ -1,4 +1,4 @@
-// Obsidian-flavoured Markdown, read the way a vault means it: [[wikilinks]] (with #heading and
+// Markdown for linked notes: [[wikilinks]] (with #heading and
 // |alias), ![[embeds]], relative [text](note.md) links, front matter and headings. Pure functions:
 // no host calls, so the index and the view share them.
 
@@ -137,7 +137,7 @@ export function lineAt(text, n) {
   return line.trim().replace(/^[-*+>]\s+|^#{1,6}\s+/, "").slice(0, 220);
 }
 
-// A line's inline Obsidian syntax as Markdown: wikilinks become clickable "vault:" links (⁺: no
+// A line's inline syntax as plain Markdown: wikilinks become clickable "vault:" links (⁺: no
 // such note yet), inline embeds links, ==marks== highlighted, #tags clickable, %%comments%% gone.
 // Inline code stays as it is. `exists(link)` says whether a link resolves.
 export function inlineMarkdown(line, exists) {
@@ -198,7 +198,7 @@ export function blocks(text, exists) {
     if (wiki) { flush(); out.push({ kind: "embed", link: splitLink(wiki[1]) }); continue; }
     const dest = image && mdTarget(image[2]);
     if (dest && IMAGE.test(dest.target)) { flush(); out.push({ kind: "embed", link: { ...dest, alias: image[1] || null } }); continue; }
-    // Obsidian keeps a single line break; Markdown would join the lines.
+    // A single line break is kept; Markdown would join the lines.
     const next = all[i + 1];
     const hard = line.trim() && next && !next.code && next.line.trim() && !/^\s*[|<]/.test(line) && !/^\s*([|<]|=+\s*$|-+\s*$)/.test(next.line);
     run.push(inlineMarkdown(line, exists) + (hard ? "  " : ""));

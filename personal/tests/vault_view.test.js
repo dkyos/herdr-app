@@ -106,10 +106,10 @@ test("closing with a conflict keeps both texts", async () => {
 });
 
 test("today's note waits for the vault to be read", async () => {
-  v.loaded = false; v.settings = v.dailySettings = null;
+  v.loaded = false;
   const daily = v.daily(cx);
   await sleep(30);
-  v.dailySettings = { folder: "일기", format: "YYYY-MM-DD" }; v.loaded = true;
+  v.setOwn({ dailyFolder: "일기" }); v.loaded = true;
   await daily;
   expect(v.file.startsWith("일기/")).toBe(true);
 });
@@ -165,4 +165,14 @@ test("each folder has its own order, and the ones in it follow", async () => {
   expect([v.sortOf("f"), v.sortOf("f/in"), v.sortOf("e")]).toEqual(["changed", "name", "name-down"]);
   await pick("f", "As the folder around it");
   expect([v.sortOf("f"), v.times]).toEqual(["name-down", null]);
+});
+
+test("the sidebar opens and closes notes", async () => {
+  await v.command("open:b.md", cx);
+  await v.command("open:d/c.md", cx);
+  await v.command("open:b.md", cx);
+  expect([v.file, v.tabs]).toEqual(["b.md", ["a.md", "b.md", "d/c.md"]]);
+  await v.command("close:a.md", cx);
+  await v.command("close:b.md", cx);
+  expect([v.file, v.tabs]).toEqual(["d/c.md", ["d/c.md"]]);
 });

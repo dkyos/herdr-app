@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Keeps an Obsidian vault the same on several Macs through a private GitHub repository,
+"""Keeps a folder of notes (a vault) the same on several Macs through a private GitHub repository,
 or through a Google Cloud Storage bucket that only ever holds encrypted bundles (src/store.rs).
 
     sync.py preview --vault DIR             what would be uploaded (changes nothing)
@@ -792,7 +792,7 @@ def setup(args):
         if not is_local(repo):
             seen = visibility(repo)
             if seen is None:
-                p = gh("repo", "create", repo, "--private", "--description", "Obsidian vault, synced by Herdr")
+                p = gh("repo", "create", repo, "--private", "--description", "Notes, synced by Herdr")
                 if p.returncode:
                     raise SyncError("git", p.stderr.strip()[-300:])
             must_be_private(repo)

@@ -1,4 +1,4 @@
-//! HERDR fork: a note edited as it is drawn, as in Obsidian's live preview, in the app's own
+//! HERDR fork: a note edited as it is drawn, in the app's own
 //! drawing (GPUI): no web view, so it works where a browser engine isn't allowed.
 //!
 //! `note.open` puts the editor over a rectangle of the mod's pane; `note.send {message}` and
