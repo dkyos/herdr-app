@@ -666,6 +666,7 @@ export default class VaultView extends View {
   // does is ask the page, so nothing is typed between that answer and what the caller does next.
   async flush(cx) {
     for (let i = 0; i < 10; i++) {
+      await this.moving;
       await this.saving;
       await this.indexing;
       await this.flushPage(cx);
@@ -676,7 +677,7 @@ export default class VaultView extends View {
   }
 
   async save(cx) {
-    if (!this.dirty || this.saving || this.conflict || !this.file) return;
+    if (!this.dirty || this.saving || this.moving || this.conflict || !this.file) return;
     const vault = this.vault, file = this.file, text = this.noteText(), seq = this.seq;
     this.saving = this.write(vault, file, text);
     const written = await this.saving;
@@ -711,6 +712,8 @@ export default class VaultView extends View {
 
   // The open note changed on disk.
   async fromDisk(cx) {
+    await this.moving;
+    if (!this.file) return;
     const file = this.file, abs = this.vault.abs(file);
     let text;
     for (let i = 0; ; i++) {
@@ -952,7 +955,8 @@ export default class VaultView extends View {
     if (m.t === "follow") { this.follow(m.url, cx, m.newTab); return; }
     if (m.t === "complete") { this.tell({ t: "complete", n: m.n, items: this.suggestions(m.q) }); return; }
     if (m.id !== p.id) return;
-    if (m.t === "change" || m.t === "stale") {
+    if (m.t === "title") this.retitle(m.title, cx);
+    else if (m.t === "change" || m.t === "stale") {
       p.rev = m.rev;
       this.liveText = m.text;
       // The disk's text came while this was typed: both are kept until one is chosen.
@@ -1440,7 +1444,7 @@ export default class VaultView extends View {
   // Runs one change to the files, with the open note saved first.
   change(cx, work) {
     cx.spawn(async (cx) => {
-      if (this.changing) return;
+      if (this.changing) { this.tellTitle(); return; }
       this.changing = true;
       try {
         await this.flush(cx);
@@ -1450,6 +1454,7 @@ export default class VaultView extends View {
         if (this.ask) this.ask.error = text; else this.message = text;
       } finally {
         this.changing = false;
+        this.tellTitle();
       }
       cx.notify();
     });
@@ -1541,9 +1546,20 @@ export default class VaultView extends View {
 
   moveTo(from, to, cx) {
     this.change(cx, async (cx) => {
-      const { notes, failed } = await move(this.vault, from, to);
+      // Saving waits: typed meanwhile, it would go to the old name.
+      const moving = move(this.vault, from, to), now = f => f && movedTo(f, from, to);
+      this.moving = moving.then(() => {}, () => {});
+      let done;
+      try { done = await moving; } finally { this.moving = null; }
+      const { notes, failed } = done;
       this.ask = null;
-      const now = f => f && movedTo(f, from, to), file = this.file, mode = this.mode;
+      // The open note goes on under its new name, with its cursor and what is being typed.
+      if (this.file && now(this.file) !== this.file) {
+        this.file = now(this.file);
+        if (this.page.file) this.page.file = this.file;
+        store.set(`last:${this.vault.root}`, this.file);
+        this.message = null;
+      }
       this.tabs = this.tabs.map(now);
       this.back = this.back.map(now);
       this.forward = this.forward.map(now);
@@ -1552,15 +1568,30 @@ export default class VaultView extends View {
       this.saveTabs();
       this.reveal(to);
       this.marks = await bookmarks(this.vault);
-      if (file && now(file) !== file) {
-        this.clearNote();
-        await this.openNote(now(file), cx, { push: false, tab: this.tabAt });
-        if (this.file && this.mode !== mode) await this.changeMode(mode, cx);
-      } else if (file) { await this.fromDisk(cx); await this.loadRefs(cx); }
+      if (this.file) {
+        // Its own links may have been changed with it.
+        await this.fromDisk(cx);
+        await this.save(cx);
+        await this.loadMedia(cx);
+        await this.loadRefs(cx);
+      }
       if (failed.length) this.message = tr("Links in these notes couldn't be updated: {names}", { names: failed.slice(0, 5).join(", ") });
       else if (notes) this.notice(tr("Updated the links in {n} notes", { n: notes }), cx);
     });
   }
+
+  // The open note's title was typed over: that is its file's name.
+  retitle(title, cx) {
+    const from = this.file, name = cleanName(title);
+    this.message = null;
+    if (!name) {
+      this.message = tr("A name can't be empty, start with a dot, or have \\ / : # ^ [ ] | in it");
+      this.tellTitle();
+    } else this.moveTo(from, `${dirOf(from) ? dirOf(from) + "/" : ""}${name}${from.slice(from.lastIndexOf("."))}`, cx);
+    cx.notify();
+  }
+
+  tellTitle() { if (this.file && this.liveText !== null) this.tell({ t: "title", id: this.page.id, title: noteName(this.file) }); }
 
   notice(text, cx) {
     this.said = text;
@@ -1744,10 +1775,15 @@ export default class VaultView extends View {
     const wide = this.settings?.readableLineLength === false || props.some(([k, v]) => /^cssclass(es)?$/.test(k) && v.includes("wide-page"));
     const column = child => h_flex().w_full().flex_none().justify_center().child(div().w_full().min_w(0).when(!wide, el => el.max_w(740)).child(child));
     return v_flex().id(`vault-read-${this.file}`).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.readScroll).font_family(READ_FONT).px(32).pt(24).pb(80).gap(10)
-      .child(column(div().pb(8).text_size(28).line_height("38px").font_semibold().child(noteName(this.file))))
+      .child(column(div().pb(8).text_size(28).line_height("38px").font_semibold().child(this.title())))
       .when(props.length > 0, el => el.child(column(this.propertyTable(t, props))))
       .children(list.map((b, i) => column(this.block(t, b, `vault-b-${this.file}-${i}`, this.file, 0))))
       .when(!text.trim(), el => el.child(column(div().text_size(14).text_color(t.dim).child(tr("This note is empty. ⌘E to write.")))));
+  }
+
+  // Where the title isn't typed in place, a click asks for the new name.
+  title() {
+    return div().id("vault-title").cursor_pointer().tooltip(tr("Rename…")).on_click((_e, cx) => { this.askName("rename", this.file); cx.notify(); }).child(noteName(this.file));
   }
 
   propertyTable(t, props) {
@@ -1787,7 +1823,7 @@ export default class VaultView extends View {
       ? div().id("vault-live").flex_1().min_h(0).w_full().on_size_change((size, cx) => { this.body = size; cx.notify(); })
       : editing
       ? h_flex().flex_1().min_h(0).w_full().justify_center().child(div().w_full().max_w(804).h_full().flex().flex_col().px(24)
-        .child(div().flex_none().px(8).pt(20).pb(8).text_size(28).line_height("38px").font_semibold().child(noteName(this.file)))
+        .child(div().flex_none().px(8).pt(20).pb(8).text_size(28).line_height("38px").font_semibold().child(this.title()))
         .child(Editor.new(this.editor).font_family(font.font_family).text_size(font.font_size ?? 13).flex_1().min_h(0)))
       : this.readView(t);
     const words = text.split(/\s+/).filter(Boolean).length;

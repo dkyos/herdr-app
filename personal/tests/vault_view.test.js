@@ -113,3 +113,28 @@ test("today's note waits for the vault to be read", async () => {
   await daily;
   expect(v.file.startsWith("일기/")).toBe(true);
 });
+
+test("a title typed over renames the note, and what is typed meanwhile is kept", async () => {
+  writeFileSync(at("b.md"), "two [[a]]"); await v.vault.scan();
+  v.liveText = "one"; v.mode = "live"; v.page.id = "p"; v.page.file = "a.md";
+  v.fromPage({ t: "title", id: "old", title: "nope" }, cx);
+  v.fromPage({ t: "title", id: "p", title: "새 이름" }, cx);
+  while (!v.moving) await sleep(1);
+  v.fromPage({ t: "change", id: "p", rev: 1, text: "one more" }, cx);
+  await v.save(cx);
+  while (v.changing) await sleep(5);
+  expect([v.file, v.tabs, v.page.file, v.conflict, v.dirty]).toEqual(["새 이름.md", ["새 이름.md"], "새 이름.md", null, false]);
+  expect([read(at("a.md")), read(at("새 이름.md")), read(at("b.md"))]).toEqual([null, "one more", "two [[새 이름]]"]);
+});
+
+test("a title that can't be used changes nothing and is put back", async () => {
+  v.liveText = "one"; v.mode = "live";
+  const told = []; v.tell = m => { if (m.t === "title") told.push(m.title); };
+  v.retitle("a/b", cx);
+  expect([v.file, told, Boolean(v.message)]).toEqual(["a.md", ["a"], true]);
+  v.retitle("b", cx);
+  while (v.changing) await sleep(5);
+  expect([v.file, told, v.message, read(at("b.md")), v.moving]).toEqual(["a.md", ["a", "a"], "That name is already there", "two", null]);
+  type("one"); v.liveText = "still saved"; v.edited(cx); await v.flush(cx);
+  expect(read(at("a.md"))).toBe("still saved");
+});

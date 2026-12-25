@@ -254,10 +254,25 @@ impl Item {
         self.pieces.iter().min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
+    /// The place in the title nearest to a point.
+    pub fn title(&self, p: Point<Pixels>) -> Option<usize> {
+        Some(self.still.first().filter(|_| self.id == Id::Title)?.place(p).source)
+    }
+
+    /// The title is being typed in a field of its own, drawn over its place.
+    pub fn hide_title(&mut self) {
+        if self.id == Id::Title {
+            self.still.clear();
+        }
+    }
+
     fn fill(&mut self, bounds: Bounds<Pixels>, color: Hsla) {
         self.fills.push(Fill { bounds, color, corners: Corners::default() });
     }
 }
+
+/// The title's letters and its rows.
+pub const TITLE: (f32, f32) = (28., 38.);
 
 /// What a note is drawn from.
 pub struct Scene<'a> {
@@ -294,12 +309,13 @@ pub fn callout(c: Color) -> Hsla {
     })
 }
 
+/// The app's own font has one weight for Korean, so bold wouldn't show in a note.
+pub fn text_font() -> String {
+    if cfg!(target_os = "macos") { "Apple SD Gothic Neo".into() } else { crate::settings::get().ui_font_family.clone() }
+}
+
 fn runs(shown: &Shown, face: &Face) -> Vec<TextRun> {
-    let (ui, mono) = {
-        let s = crate::settings::get();
-        // The app's own font has one weight for Korean, so bold wouldn't show in a note.
-        (if cfg!(target_os = "macos") { "Apple SD Gothic Neo".into() } else { s.ui_font_family.clone() }, s.font_family.clone())
-    };
+    let (ui, mono) = (text_font(), crate::settings::get().font_family.clone());
     shown.runs.iter().map(|&(len, s)| {
         // Nor has it an italic; the system's has one for Latin letters (no Mac font does for Korean).
         let slanted = s & md::ITALIC != 0 && cfg!(target_os = "macos");
@@ -462,7 +478,7 @@ impl Scene<'_> {
 
     fn lay_title(&self, window: &Window) -> Item {
         let mut item = Item::new(Id::Title);
-        let face = Face { weight: FontWeight::SEMIBOLD, ..self.face(28., 38.) };
+        let face = Face { weight: FontWeight::SEMIBOLD, ..self.face(TITLE.0, TITLE.1) };
         let p = self.still(self.title, &face, point(px(0.), self.px(24.)), Some(self.width), window);
         item.height = self.px(24. + 14.) + p.rows_height();
         item.still.push(p);

@@ -5,8 +5,8 @@
 //! `page:<json>` in the mod's `nextCommand()` are how the two talk. The mod reads and writes the
 //! files; the editor holds the text exactly as it was given and changes only what is typed.
 //!
-//! To the editor: setup, open, flush, text, jump, focus, answers, vault, complete.
-//! From it: ready, change, stale, flushed, ask, complete, follow, focus, key.
+//! To the editor: setup, open, flush, text, title, jump, focus, answers, vault, complete.
+//! From it: ready, change, stale, flushed, title, ask, complete, follow, focus, key.
 
 mod buffer;
 mod draw;
@@ -17,7 +17,7 @@ use buffer::{Buffer, Selection};
 use draw::{Hit, Id, Ink, Item, Media, Place, Scene};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{Copy, Cut, IndentInline, Input, InputEvent, InputState, OutdentInline, Paste, Redo, SelectAll, Undo};
+use gpui_base::input::{Copy, Cut, IndentInline, Input, InputEvent, InputState, MoveDown, OutdentInline, Paste, Redo, SelectAll, Textarea, TextareaState, Undo};
 use markdown::Target;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -43,6 +43,13 @@ struct Find {
     edits: u64,
 }
 
+/// The title while it is typed.
+struct Naming {
+    input: Entity<TextareaState>,
+    text: String,
+    _watch: Subscription,
+}
+
 /// The blocks on screen, as last drawn.
 #[derive(Default)]
 struct Frame {
@@ -59,6 +66,7 @@ pub struct Live {
     buffer: Option<Buffer>,
     id: String,
     title: String,
+    naming: Option<Naming>,
     wide: bool,
     /// Counts the texts handed to the mod.
     rev: u64,
@@ -118,6 +126,7 @@ impl Live {
             buffer: None,
             id: String::new(),
             title: String::new(),
+            naming: None,
             wide: false,
             rev: 0,
             posted: String::new(),
@@ -181,6 +190,7 @@ impl Live {
                 self.hand_over();
                 self.id = text("id").to_owned();
                 self.title = text("title").to_owned();
+                self.naming = None;
                 self.wide = m.get("wide").and_then(Value::as_bool) == Some(true);
                 self.rev = 0;
                 self.posted = text("text").to_owned();
@@ -226,6 +236,8 @@ impl Live {
                 }
                 self.popup = None;
             }
+            // The name the note really has now, whatever was typed.
+            "title" => self.title = text("title").to_owned(),
             "jump" => {
                 self.jump(m.get("at").and_then(Value::as_u64).unwrap_or(0) as usize);
                 self.focus.focus(window, cx);
@@ -387,7 +399,9 @@ impl Live {
     fn with_scene<R>(&self, window: &mut Window, cx: &mut App, f: impl FnOnce(&Scene, &mut Window, &mut App) -> R) -> Option<R> {
         let b = self.buffer.as_ref()?;
         let sel = self.typing(window, cx).then(|| b.sel.range());
-        let scene = Scene { text: b.text(), structure: b.structure(), sel, buffer: Some(b), title: &self.title, links: &self.links, media: &self.media, words: &self.words, zoom: self.zoom, width: self.frame.width };
+        // An emptied title keeps its row.
+        let title = self.naming.as_ref().map_or(&*self.title, |n| if n.text.is_empty() { " " } else { &n.text });
+        let scene = Scene { text: b.text(), structure: b.structure(), sel, buffer: Some(b), title, links: &self.links, media: &self.media, words: &self.words, zoom: self.zoom, width: self.frame.width };
         Some(f(&scene, window, cx))
     }
 
@@ -401,8 +415,10 @@ impl Live {
     }
 
     /// Up or down one row, keeping the column.
-    fn vertical(&mut self, down: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(b) = &self.buffer else { return };
+    /// Answers whether that was up from the first row, where the title is.
+    fn vertical(&mut self, down: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(b) = &self.buffer else { return false };
+        let out = std::cell::Cell::new(false);
         let (head, upstream, goal) = (b.sel.head, self.upstream, self.goal);
         let found = self.with_scene(window, cx, |scene, window, cx| {
             let items = scene.items();
@@ -427,7 +443,7 @@ impl Live {
             let edge = |at| Some((Some(Place { source: at, upstream: false }), x));
             match next {
                 None => edge(if down { b.text().len() } else { 0 }),
-                Some(Id::Title) => edge(0),
+                Some(Id::Title) => { out.set(true); edge(0) }
                 Some(Id::Front) => {
                     let front = scene.structure.front.clone()?;
                     edge(scene.structure.lines[if down { front.start } else { front.end - 1 }].range.start)
@@ -466,6 +482,7 @@ impl Live {
             }
             None => {}
         }
+        out.get()
     }
 
     fn row_edge(&mut self, end: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -568,7 +585,11 @@ impl Live {
                 let end = self.buffer.as_ref().map_or(0, |b| b.text().len());
                 self.go(if key == "down" { end } else { 0 }, shift, cx);
             }
-            "up" | "down" => self.vertical(key == "down", shift, window, cx),
+            "up" | "down" => {
+                if self.vertical(key == "down", shift, window, cx) && !shift {
+                    self.name(self.title.len(), window, cx);
+                }
+            }
             "home" | "end" if main => {
                 let end = self.buffer.as_ref().map_or(0, |b| b.text().len());
                 self.go(if key == "end" { end } else { 0 }, shift, cx);
@@ -639,6 +660,62 @@ impl Live {
                 b.insert(&text);
             }
         });
+    }
+
+    // ── The title ───────────────────────────────────────────────────────────
+
+    /// Types in the title, which is the file's name. It takes effect when it is left.
+    fn name(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming.is_none() {
+            let text = self.title.clone();
+            let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 50).submit_on_enter(true).default_value(text.clone()));
+            let watch = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    // A name has one line, however it was pasted.
+                    let typed = input.read(cx).value().to_string();
+                    let text = buffer::clean(&typed).split(['\n', '\r', '\t']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+                    if text != typed {
+                        input.update(cx, |input, cx| {
+                            input.set_value(text.clone(), window, cx);
+                            input.set_selected_range(text.len()..text.len(), cx);
+                        });
+                    }
+                    if let Some(n) = &mut this.naming {
+                        n.text = text;
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.named(true, true, window, cx),
+                InputEvent::Blur => this.named(true, false, window, cx),
+                _ => {}
+            });
+            self.naming = Some(Naming { input, text, _watch: watch });
+        }
+        self.popup = None;
+        (self.top, self.reveal) = ((Id::Title, px(0.)), None);
+        if let Some(n) = &self.naming {
+            n.input.clone().update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.set_selected_range(at..at, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Done with the title: the mod renames the file, or says that it is still the old name.
+    fn named(&mut self, keep: bool, to_note: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.naming.take() else { return };
+        if keep && n.text != self.title {
+            self.title = n.text;
+            self.hand_over();
+            self.send(json!({ "t": "title", "id": self.id, "title": self.title }));
+        }
+        if to_note {
+            let first = self.buffer.as_ref().map_or(0, |b| b.structure().front.as_ref().map_or(0, |f| b.structure().lines.get(f.end).map_or(0, |l| l.range.start)));
+            self.go(first, false, cx);
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
     // ── Finding ─────────────────────────────────────────────────────────────
@@ -739,6 +816,11 @@ impl Live {
 
     fn down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.send(json!({ "t": "press" }));
+        if let Some(to) = self.block_at(ev.position).and_then(|(item, at)| item.title(at)) {
+            window.prevent_default();
+            return self.name(to, window, cx);
+        }
+        self.named(true, false, window, cx);
         self.focus.focus(window, cx);
         // The pane under this doesn't take the keyboard back.
         window.prevent_default();
@@ -950,6 +1032,9 @@ impl Live {
         self.top = top;
         self.reveal = None;
         for (y, item) in &mut items {
+            if self.naming.is_some() {
+                item.hide_title();
+            }
             for (at, el) in &mut item.elements {
                 el.prepaint_at(bounds.origin + point(left, *y) + *at, window, cx);
             }
@@ -958,6 +1043,14 @@ impl Live {
         let media = items.iter_mut().flat_map(|(_, i)| std::mem::take(&mut i.media)).collect();
         self.frame.items = items;
         self.want(links, media, cx);
+    }
+
+    /// Where the title's field goes in the window, and the note's own box around it.
+    fn title_place(&self) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+        let f = &self.frame;
+        let (y, item) = f.items.first().filter(|(_, i)| i.id == Id::Title)?;
+        let (top, below) = (px(24. * self.zoom), px(14. * self.zoom));
+        Some((f.bounds, Bounds::new(f.bounds.origin + point(f.left, *y + top), size(f.width, item.height - top - below))))
     }
 
     /// The cursor's box in the window, when it is on screen.
@@ -1065,8 +1158,8 @@ impl EntityInputHandler for Live {
             match text.chars().next_back() {
                 Some('\x1c' | '\u{f702}') => { let to = b.left(at); self.go(to, false, cx) }
                 Some('\x1d' | '\u{f703}') => { let to = b.right(at); self.go(to, false, cx) }
-                Some('\x1e' | '\u{f700}') => self.vertical(false, false, window, cx),
-                Some('\x1f' | '\u{f701}') => self.vertical(true, false, window, cx),
+                Some('\x1e' | '\u{f700}') => { self.vertical(false, false, window, cx); }
+                Some('\x1f' | '\u{f701}') => { self.vertical(true, false, window, cx); }
                 _ => {}
             }
             return;
@@ -1168,6 +1261,48 @@ impl Render for Live {
                         },
                     ).size_full()),
             )
+            .when_some(self.naming.as_ref(), |d, n| {
+                let field = div()
+                    .id("live-title")
+                    .size_full()
+                    .occlude()
+                    .font_family(draw::text_font()).font_weight(FontWeight::SEMIBOLD).text_size(px(draw::TITLE.0 * z)).line_height(px(draw::TITLE.1 * z)).text_color(color("foreground"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                        cx.stop_propagation();
+                        this.named(true, true, window, cx);
+                    }))
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        let (key, main) = (ev.keystroke.key.as_str(), ev.keystroke.modifiers.secondary(cx));
+                        match key {
+                            "escape" => this.named(false, true, window, cx),
+                            "o" | "e" | "s" if main => {
+                                this.named(true, true, window, cx);
+                                this.send(json!({ "t": "key", "key": format!("cmd-{key}") }));
+                            }
+                            _ => return,
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .child(Textarea::new(&n.input))
+                    .into_any_element();
+                let live = cx.entity();
+                // After the note's own layout, which says where the title is now.
+                d.child(canvas(
+                    move |_, window, cx| {
+                        let (bounds, place) = live.read(cx).title_place()?;
+                        let mut field = field;
+                        field.layout_as_root(place.size.map(AvailableSpace::Definite), window, cx);
+                        window.with_content_mask(Some(ContentMask { bounds }), |window| field.prepaint_at(place.origin, window, cx));
+                        Some((bounds, field))
+                    },
+                    |_, field, window, cx| {
+                        if let Some((bounds, mut field)) = field {
+                            window.with_content_mask(Some(ContentMask { bounds }), |window| field.paint(window, cx));
+                        }
+                    },
+                ).absolute().size_full())
+            })
             .when_some(self.popup.as_ref().zip(self.caret()), |d, (p, caret)| {
                 d.child(deferred(anchored().position(caret.bottom_left() + point(px(0.), px(4.))).snap_to_window_with_margin(px(8.)).child(
                     div().id("live-links").w(px(320. * z)).max_h(px(300. * z)).overflow_y_scroll().py_1().rounded_md().border_1().border_color(color("border")).bg(color("popover")).shadow_md().text_size(px(13. * z))

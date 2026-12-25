@@ -205,3 +205,57 @@ fn every_note_is_drawn_and_comes_back(cx: &mut TestAppContext) {
     println!("{notes} notes, the slowest step {slowest:?}");
     assert!(notes > 0);
 }
+
+#[gpui::test]
+fn the_title_is_typed_in_its_place(cx: &mut TestAppContext) {
+    let (view, cx) = open("---\na: 1\n---\n글\n둘\n", cx);
+    let state = |cx: &VisualTestContext| view.read_with(cx, |v, _| (v.title.clone(), v.naming.as_ref().map(|n| n.text.clone())));
+    let on_title = |cx: &VisualTestContext| view.read_with(cx, |v, _| v.title_place().unwrap().1.origin + point(px(200.), px(10.)));
+    // A click in it, past its end.
+    cx.simulate_click(on_title(cx), Modifiers::default());
+    assert_eq!(state(cx), ("제목".into(), Some("제목".into())));
+    cx.simulate_input(" 새");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(state(cx), ("제목 새".into(), None));
+    // The note is as it was, and has the keyboard under its properties.
+    assert_eq!(text(&view, cx), "---\na: 1\n---\n글\n둘\n");
+    cx.simulate_input("x");
+    assert_eq!(text(&view, cx), "---\na: 1\n---\nx글\n둘\n");
+    // Escape leaves the name alone; so does the mod, when it can't be had.
+    cx.simulate_click(on_title(cx), Modifiers::default());
+    cx.simulate_input("!!");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(state(cx), ("제목 새".into(), None));
+    view.update_in(cx, |v, window, cx| v.receive(&json!({ "t": "title", "id": "n1", "title": "제목" }), window, cx));
+    assert_eq!(state(cx).0, "제목");
+    // Up from the first row goes there and down comes back. Lines pasted are one name; an emptied
+    // one keeps its place.
+    cx.simulate_keystrokes("cmd-up up");
+    assert_eq!(state(cx).1.as_deref(), Some("제목"));
+    cx.write_to_clipboard(ClipboardItem::new_string("a\nb\n".into()));
+    cx.simulate_keystrokes("cmd-a cmd-v");
+    assert_eq!(state(cx).1.as_deref(), Some("a b"));
+    cx.simulate_keystrokes("cmd-a backspace");
+    assert_eq!(state(cx).1.as_deref(), Some(""));
+    assert!(view.read_with(cx, |v, _| v.title_place()).is_some());
+    cx.simulate_input("끝");
+    cx.simulate_keystrokes("down");
+    assert_eq!(state(cx), ("끝".into(), None));
+    // Leaving it for the note's text keeps what was typed, and the click is where it was made.
+    cx.simulate_click(on_title(cx), Modifiers::default());
+    cx.simulate_input("1");
+    let line = view.read_with(cx, |v, _| v.box_of(text(&view, cx).find("둘").unwrap(), false).unwrap().center());
+    cx.simulate_click(line, Modifiers::default());
+    assert_eq!(state(cx), ("끝1".into(), None));
+    let line = text(&view, cx).find("둘").unwrap();
+    assert!((line..=line + 3).contains(&head(&view, cx)));
+    // So does leaving the editor altogether.
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_click(on_title(cx), Modifiers::default());
+    cx.simulate_input("2");
+    assert!(state(cx).1.is_some());
+    let name = state(cx).1.unwrap();
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    assert_eq!(state(cx), (name, None));
+}
