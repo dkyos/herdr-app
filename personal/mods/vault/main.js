@@ -436,6 +436,7 @@ export default class VaultView extends View {
       busy: tr("Notes changed during the sync: tries again soon"),
       auth: s.repo?.startsWith("gcs:") || this.place === "gcs" ? tr("Google refused the key file: it may be switched off or not allowed to use this bucket") : tr("GitHub sign-in needed: run gh auth login in a terminal"),
       locked: tr("macOS asks before Herdr reads its key: press Sync now and allow it"),
+      "no-git": tr("The vault's .git folder is gone, which the sync needs: connect it again"),
       "no-key": tr("This Mac has no key for the bucket: connect it again"),
       "bad-recovery": tr("That isn't this vault's recovery key"),
       "bad-key-file": tr("That isn't a service account's key file (JSON)"),
@@ -1174,11 +1175,12 @@ export default class VaultView extends View {
       row(tr("Connect this vault"), this.connectError ?? tr("The first Mac shows a recovery key to keep. Another Mac asks for it."),
         this.syncing === "setup" ? div().flex_none().text_size(12).text_color(t.dim).child(tr("Syncing…"))
           : this.button(t, "sync-connect", tr("Connect and turn on sync"), (cx) => cx.spawn(async (cx) => {
-            const bucket = this.fields.bucket.value().trim();
+            const again = shared("vault.sync")?.error === "no-git" ? shared("vault.sync").repo : null;
+            const bucket = this.fields.bucket.value().trim() || (again?.startsWith("gcs:") ? again.slice(4) : "");
             this.connectError = !bucket ? tr("Type the bucket's name first") : !this.keyFile ? tr("Choose the key file first") : null;
             if (this.connectError) { cx.notify(); return; }
             await this.sync(["setup", "--vault", this.vault.root, "--bucket", bucket, "--key-file", this.keyFile, "--lang", language()], cx);
-            if (shared("vault.sync")?.repo === `gcs:${bucket}`) { this.place = null; this.keyFile = null; this.connected = true; }
+            if (shared("vault.sync")?.repo === `gcs:${bucket}` && !(again && shared("vault.sync").error)) { this.place = null; this.keyFile = null; this.connected = true; }
             // Kept here: the old place's next sync says "ok" again.
             else this.connectError = this.syncText({ ...shared("vault.sync"), configured: true, repo: `gcs:${bucket}` });
             cx.notify();
@@ -1210,6 +1212,7 @@ export default class VaultView extends View {
         on => this.syncSet(["set", "--enabled", on ? "1" : "0"]))),
       row(tr("How often"), null, choice("sync-minutes", s.minutes, [3, 10, 30].map(n => [n, tr("{n} min", { n })]),
         n => this.syncSet(["set", "--minutes", String(n)]))),
+      ...(gcs && !other && (s.error === "no-git" || this.connectError) ? bucketRows() : []),
       ...(gcs ? [
         ...(this.connected ? [row(tr("The key file isn't needed any more"), tr("Its key is in the keychain now. Delete the downloaded JSON file."), null)] : []),
         row(tr("Recovery key"), s.saved === false ? tr("Not kept yet: without it another Mac can't join, and nobody can read the bucket if this Mac is lost") : tr("Another Mac needs it to join"),

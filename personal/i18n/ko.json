@@ -546,6 +546,7 @@
     "Bucket": "버킷",
     "Google refused the key file: it may be switched off or not allowed to use this bucket": "Google이 키 파일을 거부했습니다. 키가 꺼졌거나 이 버킷에 권한이 없을 수 있습니다",
     "macOS asks before Herdr reads its key: press Sync now and allow it": "macOS가 키 사용 허용을 묻습니다. 지금 동기화를 누르고 허용하세요",
+    "The vault's .git folder is gone, which the sync needs: connect it again": "동기화에 필요한 vault의 .git 폴더가 없습니다. 다시 연결하세요",
     "This Mac has no key for the bucket: connect it again": "이 Mac에 버킷 키가 없습니다. 다시 연결하세요",
     "That isn't this vault's recovery key": "이 vault의 복구 키가 아닙니다",
     "That isn't a service account's key file (JSON)": "서비스 계정 키 파일(JSON)이 아닙니다",

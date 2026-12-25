@@ -400,6 +400,19 @@ class StoreTest(Bucket, unittest.TestCase):
         self.assertEqual((self.b.get("n.md"), self.a.get("late.md"), self.b.do("status")["copies"]), ("2\n", "x\n", []))
         self.assertIn("1", subprocess.check_output(["git", "-C", self.a.vault, "log", "--format=%s", "-p", "--", "n.md"]).decode())
 
+    def test_a_git_folder_that_was_thrown_away(self):
+        self.pair(n="1\n", m="1\n")
+        over_git.shutil.rmtree(self.a.vault + "/.git")
+        os.makedirs(self.a.vault + "/.git/info")  # As an earlier version left it.
+        self.assertEqual(self.a.do("run")["error"], "no-git")
+        self.a.put("new.md", "1\n")
+        self.b.put("m.md", "2\n")
+        self.ok(self.b.do("run"))
+        self.a.put("m.md", "2\n")
+        self.ok(self.a.setup())  # With the key it still has: nothing asks for the recovery key.
+        self.ok(self.b.do("run"))
+        self.assertEqual((self.a.files(), self.b.files()), (["m.md", "n.md", "new.md"],) * 2)
+
     def test_recovery_new_key_file_and_disconnect(self):
         self.a.later = True
         self.a.put("n.md", "1\n")

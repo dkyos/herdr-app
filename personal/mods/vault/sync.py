@@ -214,6 +214,10 @@ class Vault:
     def has(self, ref):
         return self.git("rev-parse", "-q", "--verify", ref + "^{commit}", ok=None)[0] == 0
 
+    def is_repo(self):
+        """Not so for a .git that was emptied or thrown away."""
+        return os.path.isfile(self.path(".git")) or os.path.exists(self.path(".git/HEAD"))
+
     def merging(self):
         return self.git("rev-parse", "-q", "--verify", "MERGE_HEAD", ok=None)[0] == 0
 
@@ -709,6 +713,8 @@ def record(state, **more):
 def do_sync(config, allow_delete=False, quiet=False):
     try:
         vault = Vault(config["vault"], bucket_of(config["repo"]), quiet)
+        if not vault.is_repo():
+            raise SyncError("no-git", "The vault's .git folder is gone")
         # Checked daily: a repository made public must not get another note.
         if time.time() - config.get("checked", 0) > 86400:
             must_be_private(config["repo"])
@@ -726,7 +732,7 @@ def github_url(repo):
 def prepare(vault, url):
     """The vault's own git with `url` as its origin. Only a vault this sync set up is moved over."""
     settings = {"core.quotepath": "false", "core.precomposeunicode": "true", "core.autocrlf": "false", "http.postBuffer": "209715200"}
-    if not os.path.exists(vault.path(".git")):
+    if not vault.is_repo():
         vault.git("init", "-q", "-b", BRANCH)
         vault.git("remote", "add", "origin", url)
     now = vault.git("config", "--get", "remote.origin.url", ok=None)[1].strip()
@@ -752,7 +758,7 @@ def prepare(vault, url):
 
 def ours(vault, url):
     """Whether the vault's git is new, there already, or this sync's own."""
-    if not os.path.exists(vault.path(".git")):
+    if not vault.is_repo():
         return
     config = read("config.json", {})
     now = vault.git("config", "--get", "remote.origin.url", ok=None)[1].strip()
