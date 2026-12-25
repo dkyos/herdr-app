@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import threading
+import unicodedata
 import unittest
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -169,6 +170,79 @@ class Bucket:
 
 
 class SameAsGit(Bucket, over_git.SyncTest):
+    # What only GitHub mustn't get: a bucket takes it, see test_every_file_goes.
+    test_tokens_stay_here = test_a_held_note_isnt_written_over = test_a_synced_note_with_a_token_doesnt_block = None
+    test_a_token_saved_during_the_sync_stays_here = test_a_renamed_note_with_a_token_doesnt_vanish_elsewhere = None
+
+    def test_left_out(self):
+        for name, mb in (("big.bin", 201), ("큰파일.bin", 96)):
+            with open(os.path.join(self.a.vault, unicodedata.normalize("NFD", name)), "wb") as f:
+                f.truncate(mb * 1024 * 1024)
+        for rel in ("x/.venv/lib/a.py", "x/node_modules/a.js", ".trash/t.md", ".DS_Store", ".obsidian/workspace.json", ".obsidian/app.json"):
+            self.a.put(rel, "x")
+        subprocess.check_call(["git", "init", "-q", self.a.vault + "/repo"])
+        self.a.put("repo/r.md", "r")
+        self.pair(n="1\n")
+        self.assertEqual([unicodedata.normalize("NFC", f) for f in self.b.files()], [".obsidian/app.json", "n.md", "큰파일.bin"])
+
+    test_decomposed_names_are_left_out_too = None  # In test_left_out.
+
+    def test_every_file_goes(self):
+        # Ignored everywhere on this Mac, which the other one can't know.
+        for mac in (self.a, self.b):
+            os.makedirs(mac.home + "/.config/git")
+            with open(mac.home + "/.config/git/ignore", "w") as f:
+                f.write("settings.local.json\n")
+        files = {".env": "A=1\n", "x/key.pem": "k\n", "id_rsa": "k\n", "비밀 [1].md": "ghp_" + "a1B2" * 9 + "\n",
+                 "pw.md": "비밀번호: hunter22\n", ".claude/settings.local.json": "{}\n"}
+        for rel, text in files.items():
+            self.a.put(rel, text)
+        self.a.put("n.md", "1\n")
+        self.assertEqual(self.ok(self.a.setup())["held"], [])
+        self.ok(self.b.setup())
+        self.assertEqual(self.b.files(), sorted([*files, "n.md"]))
+        for rel, text in files.items():
+            self.assertEqual(self.b.get(rel), text)
+        self.b.put("n.md", "password: hunter33\n")
+        self.b.rm(".env")
+        self.ok(self.b.do("run"))
+        self.ok(self.a.do("run"))
+        self.assertEqual(self.a.get("n.md"), "password: hunter33\n")
+        self.assertNotIn(".env", self.a.files())
+        for data in self.store.objects.values():
+            self.assertNotIn(b"hunter", data)
+
+    def test_files_held_back_for_github_go_after_the_move(self):
+        self.a.put("pw.md", "password: hunter22\n")
+        self.a.put("n.md", "1\n")
+        s = self.ok(self.a.do("setup", "--vault", self.a.vault, "--repo", self.git_remote))
+        self.assertEqual(s["held"], ["pw.md"])
+        self.assertEqual(self.ok(self.a.setup())["held"], [])
+        self.ok(self.b.setup())
+        self.assertEqual(self.b.files(), ["n.md", "pw.md"])
+
+    def back_to_github(self, disconnect):
+        self.a.put(".env", "KEY=hunter44\n")
+        self.a.put("pw.md", "password: hunter22\n")
+        self.a.put("n.md", "password: hunter33\n")
+        self.ok(self.a.setup())
+        self.a.put("n.md", "clean\n")
+        self.ok(self.a.do("run"))
+        if disconnect:
+            self.a.do("disconnect")
+        s = self.ok(self.a.do("setup", "--vault", self.a.vault, "--repo", self.git_remote))
+        self.assertEqual(s["held"], ["pw.md"])
+        sent = subprocess.check_output(["git", "-C", self.git_remote, "log", "--all", "-p", "--text"])
+        self.assertNotIn(b"hunter", sent)
+        self.assertIn(b"clean", sent)
+        self.assertEqual(self.a.files(), [".env", "n.md", "pw.md"])
+
+    def test_going_back_to_github_takes_no_token_along(self):
+        self.back_to_github(False)
+
+    def test_going_back_after_disconnecting_neither(self):
+        self.back_to_github(True)
+
     def test_missing_vault_and_unreachable_remote(self):
         self.pair(n="1\n")
         self.store.down = True

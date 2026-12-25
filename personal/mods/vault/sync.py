@@ -19,7 +19,8 @@ Every command prints one JSON object. Nothing is ever force-pushed. Merges are w
 from the vault, and a file is only replaced while it still is what was committed a moment ago. When a note changed
 on two Macs, changes to different lines are merged; otherwise this Mac's note keeps its name and
 the other is saved beside it as "<name> (sync conflict <time>)". What `resolve` puts away goes to
-the Trash. A file holding a token or a password is never uploaded. Runs while Herdr is open: a launchd job would need its own access to ~/Documents.
+the Trash. A file holding a token or a password is never uploaded to GitHub; a bucket gets every file,
+as only this vault's Macs can read it. Runs while Herdr is open: a launchd job would need its own access to ~/Documents.
 """
 import argparse
 import fcntl
@@ -38,6 +39,7 @@ HOME = os.path.expanduser("~")
 DATA = os.path.join(os.environ.get("HERDR_APP_HOME") or os.path.join(HOME, ".config/herdr-app"), "data/vault-sync")
 BRANCH = "main"
 MAX_FILE = 95 * 1024 * 1024  # GitHub refuses files over 100 MB.
+MAX_SEALED = 200 * 1024 * 1024  # A bucket takes more; one upload has to end before it times out.
 QUIET = 45                   # Seconds without a change before a scheduled sync,
 STARVED = 600                # but no longer than this since the last one.
 BATCH = 200 * 1024 * 1024    # One push stays under this: a slow line has to finish it in one run.
@@ -53,7 +55,9 @@ site-packages/
 __pycache__/
 .obsidian/workspace*.json
 .obsidian/cache
-.env
+"""
+# Only for GitHub, which could read them.
+EXCLUDE_OPEN = """.env
 .env.*
 *.pem
 *.key
@@ -64,7 +68,7 @@ id_ed25519*
 """
 
 
-# A file with one of these never leaves this Mac: a token stays in a repository's history.
+# A file with one of these never goes to GitHub: a token stays in a repository's history.
 SECRET = re.compile(rb"""(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}
 |(?:AKIA|ASIA)[0-9A-Z]{16}
 |\bsk-[A-Za-z0-9_-]{24,}
@@ -168,6 +172,7 @@ class Vault:
         self.root = os.path.realpath(root)
         self.bucket, self.quiet = bucket, quiet
         self.held, self.nested = [], []
+        self.max = MAX_SEALED if bucket else MAX_FILE
         if not os.path.isdir(self.root):
             raise SyncError("no-vault", "The vault folder isn't there: " + root)
         if self.root in (os.path.realpath(HOME), "/"):
@@ -180,7 +185,9 @@ class Vault:
         if index:
             env["GIT_INDEX_FILE"] = index
         try:
-            p = subprocess.run([tool("git"), "-C", self.root, *args], env=env, input=data or b"",
+            # What this Mac ignores everywhere else would be missing on the others without a word.
+            everything = ["-c", "core.excludesFile=/dev/null"] if self.bucket else []
+            p = subprocess.run([tool("git"), "-C", self.root, *everything, *args], env=env, input=data or b"",
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise SyncError("timeout", "git " + args[0] + " took too long")
@@ -226,7 +233,7 @@ class Vault:
                     st = os.lstat(path)
                 except OSError:
                     continue
-                if st.st_size > MAX_FILE:
+                if st.st_size > self.max:
                     big.append(nfc(os.path.relpath(path, self.root)))
                     continue
                 count, size = count + 1, size + st.st_size
@@ -235,7 +242,10 @@ class Vault:
         return {"files": count, "bytes": size, "big": big, "nested": nested, "newest": newest}
 
     def secrets(self):
-        """Files with something like a token or password in them. Read again only when changed."""
+        """Files with something like a token or password in them. Read again only when changed.
+        None for a bucket: it holds nothing that can be read without the key."""
+        if self.bucket:
+            return []
         old, new, held = read("secrets.json", {}), {}, []
         for folder, dirs, files in os.walk(self.root):
             if folder != self.root and (".git" in dirs or ".git" in files):
@@ -265,7 +275,7 @@ class Vault:
     def exclude(self, found):
         self.nested = found["nested"]
         quote = lambda p: "/" + re.sub(r"([\\*?\[\] ])", r"\\\1", p)
-        text = EXCLUDE + "".join(quote(p) + "\n" for p in found["big"] + self.held) + "".join(quote(p) + "/\n" for p in found["nested"])
+        text = EXCLUDE + ("" if self.bucket else EXCLUDE_OPEN) + "".join(quote(p) + "\n" for p in found["big"] + self.held) + "".join(quote(p) + "/\n" for p in found["nested"])
         path = self.path(".git/info/exclude")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
@@ -274,7 +284,7 @@ class Vault:
         tracked = set(self.names("ls-files", "-z"))
         for rel in found["big"]:
             if rel in tracked:
-                raise SyncError("big-file", rel + " has grown over 95 MB")
+                raise SyncError("big-file", rel + " has grown over %d MB" % (self.max >> 20))
 
     def kept_here(self, rel):
         """Held for a token, or in a folder that became a repository of its own."""
@@ -339,10 +349,10 @@ class Vault:
         sizes, late = {}, []
         for d, data in zip(new, self.blobs(d[5] for d in new)):
             sizes[d[1]] = len(data)
-            if len(data) > MAX_FILE or (b"\0" not in data[:8192] and SECRET.search(data)):
+            if len(data) > self.max or (not self.bucket and b"\0" not in data[:8192] and SECRET.search(data)):
                 late.append(d[1])
         self.unstage(late)
-        self.held = sorted(set(self.held) | {rel for rel in late if sizes[rel] <= MAX_FILE})
+        self.held = sorted(set(self.held) | {rel for rel in late if sizes[rel] <= self.max})
         self.keep_renamed()
         gone = len(self.names("diff", "--cached", "--name-only", "--diff-filter=D", "--no-renames", "-z"))
         if gone and not allow_delete:
@@ -721,6 +731,11 @@ def prepare(vault, url):
         vault.git("remote", "add", "origin", url)
     now = vault.git("config", "--get", "remote.origin.url", ok=None)[1].strip()
     if now != url:
+        if now.startswith("herdr-gcs:") and not url.startswith("herdr-gcs:"):
+            # What the bucket's history holds may have tokens in it: GitHub gets a new one, of today's
+            # files without those. The files themselves stay as they are.
+            vault.git("update-ref", "-d", "HEAD")
+            vault.git("read-tree", "--empty")
         if not now.startswith("herdr-gcs:"):
             # The old place stays written down, and what is in it as it is.
             vault.git("config", "remote.before.url", now)
@@ -846,9 +861,9 @@ def main():
     os.makedirs(DATA, exist_ok=True)
     try:
         if args.command == "preview":
-            found = Vault(args.vault).scan()
+            found = Vault(args.vault, args.bucket).scan()
             found.pop("newest")
-            found["held"] = Vault(args.vault).secrets()
+            found["held"] = Vault(args.vault, args.bucket).secrets()
             print(json.dumps(found, ensure_ascii=False))
             return
         if args.command == "status":

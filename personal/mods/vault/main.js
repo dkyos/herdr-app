@@ -422,7 +422,7 @@ export default class VaultView extends View {
 
   async previewSync(cx) {
     const vault = this.vault;
-    const { stdout } = await exec("/usr/bin/python3", ["-I", `${appHome()}/mods/vault/sync.py`, "preview", "--vault", vault.root], { timeout: 60000 }).catch(() => ({ stdout: "" }));
+    const { stdout } = await exec("/usr/bin/python3", ["-I", `${appHome()}/mods/vault/sync.py`, "preview", "--vault", vault.root, ...(this.place === "github" ? [] : ["--bucket", "-"])], { timeout: 60000 }).catch(() => ({ stdout: "" }));
     if (this.vault !== vault) return;
     try { this.upload = JSON.parse(stdout); } catch { this.upload = null; }
     cx.notify();
@@ -1187,7 +1187,7 @@ export default class VaultView extends View {
     const places = now => row(tr("Where notes are kept"), null, choice("sync-place", now, [["gcs", "Google Cloud Storage"], ["github", "GitHub"]], p => { this.place = p; }));
     if (!s?.configured && (this.place ?? "gcs") === "gcs") {
       this.place = "gcs";
-      return [places("gcs"), ...(up ? [row(tr("What is uploaded"), tr("{n} files, {mb} MB. Left out: files over 95 MB, .venv and other package folders, .env and key files.", { n: up.files, mb: Math.round(up.bytes / 1e6) }), null)] : []), ...bucketRows()];
+      return [places("gcs"), ...(up ? [row(tr("What is uploaded"), tr("{n} files, {mb} MB: every file, encrypted. Left out: files over 200 MB, .venv and other package folders.", { n: up.files, mb: Math.round(up.bytes / 1e6) }), null)] : []), ...bucketRows()];
     }
     if (!s?.configured) {
       const about = up ? tr("{n} files, {mb} MB. Left out: files over 95 MB, .venv and other package folders, .env and key files.", { n: up.files, mb: Math.round(up.bytes / 1e6) })
@@ -1228,7 +1228,7 @@ export default class VaultView extends View {
           .child(this.button(t, "sync-leave-no", tr("Cancel"), (cx) => { this.leaving = false; cx.notify(); }))
           .child(this.button(t, "sync-leave-yes", tr("Disconnect"), (cx) => { this.leaving = false; cx.spawn(async (cx) => { await this.sync(["disconnect"], cx); await this.previewSync(cx); }); }, true))
           : this.button(t, "sync-leave", tr("Disconnect…"), (cx) => { this.leaving = true; cx.notify(); })),
-      ...((s.held ?? []).length && !other ? [v_flex().py(9).gap(3).border_b(1).border_color(t.border)
+      ...((s.held ?? []).length && !other && !gcs ? [v_flex().py(9).gap(3).border_b(1).border_color(t.border)
         .child(div().text_size(13).child(tr("{n} files stay on this Mac: they hold a token or password", { n: s.held.length })))
         .child(div().text_size(11.5).text_color(t.dim).child(tr("Take it out of the note and the note syncs.")))
         .children(s.held.slice(0, 40).map((rel, i) => div().id(`held-${i}`).truncate().text_size(12).text_color(t.muted).cursor_pointer()

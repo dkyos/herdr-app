@@ -523,6 +523,7 @@
     "Synced {n} h ago": "{n}시간 전 동기화됨",
     "Repository name": "저장소 이름",
     "Sync between Macs": "Mac 간 동기화",
+    "{n} files, {mb} MB: every file, encrypted. Left out: files over 200 MB, .venv and other package folders.": "파일 {n}개, {mb}MB: 모든 파일을 암호화해 올립니다. 제외: 200MB 초과 파일, .venv 등 패키지 폴더",
     "{n} files, {mb} MB. Left out: files over 95 MB, .venv and other package folders, .env and key files.": "파일 {n}개, {mb}MB. 제외: 95MB 초과 파일, .venv 등 패키지 폴더, .env와 키 파일",
     "Private GitHub repository": "GitHub 비공개 저장소",
     "Made when it isn't there. On another Mac, give the same name to join.": "없으면 새로 만듭니다. 다른 Mac에서는 같은 이름을 넣으면 연결됩니다.",
