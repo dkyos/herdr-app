@@ -1,7 +1,7 @@
 // The vault's view without its drawing: opening, saving and changes from outside, on a made-up
 // vault. bun test ./personal/tests/vault_view.test.js
 import { mock, test, expect, beforeEach } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, unlinkSync, renameSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, unlinkSync, renameSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 
@@ -137,4 +137,32 @@ test("a title that can't be used changes nothing and is put back", async () => {
   expect([v.file, told, v.message, read(at("b.md")), v.moving]).toEqual(["a.md", ["a", "a"], "That name is already there", "two", null]);
   type("one"); v.liveText = "still saved"; v.edited(cx); await v.flush(cx);
   expect(read(at("a.md"))).toBe("still saved");
+});
+
+test("each folder has its own order, and the ones in it follow", async () => {
+  for (const [rel, time] of Object.entries({ "d/c.md": 300, "d/a.md": 100, "d/b b.md": 200, "d/in/x.md": 100, "d/in/y.md": 200, "e/1.md": 100, "e/2.md": 200 })) {
+    mkdirSync(dirname(at(rel)), { recursive: true }); writeFileSync(at(rel), ""); utimesSync(at(rel), time, time);
+  }
+  await v.vault.scan();
+  v.expanded = new Set(["d", "d/in", "e"]);
+  const rows = () => v.rows().map(r => r.rel).join(" ");
+  const pick = async (rel, label) => {
+    v.menu = { rel, sub: "sort" };
+    v.menuItems(rel).find(i => i?.label.endsWith(label)).act(cx);
+    await sleep(60);
+    v.menu = null;
+  };
+  expect(rows()).toBe("d d/in d/in/x.md d/in/y.md d/a.md d/b b.md d/c.md e e/1.md e/2.md a.md b.md");
+  await pick("d", "Changed (new to old)");
+  expect(rows()).toBe("d d/in d/in/y.md d/in/x.md d/c.md d/b b.md d/a.md e e/1.md e/2.md a.md b.md");
+  await pick("d/in", "Name (A to Z)");
+  await pick("", "Name (Z to A)");
+  expect(rows()).toBe("e e/2.md e/1.md d d/in d/in/x.md d/in/y.md d/c.md d/b b.md d/a.md b.md a.md");
+  // It goes along with a folder that gets a new name, and is there the next time.
+  v.moveTo("d", "f", cx);
+  while (v.changing) await sleep(5);
+  v.sortsOf = null;
+  expect([v.sortOf("f"), v.sortOf("f/in"), v.sortOf("e")]).toEqual(["changed", "name", "name-down"]);
+  await pick("f", "As the folder around it");
+  expect([v.sortOf("f"), v.times]).toEqual(["name-down", null]);
 });

@@ -66,6 +66,13 @@ async function obsidianVaults() {
   } catch { return []; }
 }
 
+// How a folder's files can be ordered, as in Obsidian.
+const SORTS = {
+  name: "Name (A to Z)", "name-down": "Name (Z to A)",
+  changed: "Changed (new to old)", "changed-up": "Changed (old to new)",
+  made: "Created (new to old)", "made-up": "Created (old to new)",
+};
+
 async function readJson(path) {
   try { return JSON.parse(await readTextFile(path) ?? "null"); } catch { return null; }
 }
@@ -215,6 +222,8 @@ export default class VaultView extends View {
         this.marks = marks;
         this.dailySettings = daily ?? {};
         this.obsidianLayout(layout ?? {});
+        await this.loadTimes();
+        if (this.vault !== vault) return;
         const saved = store.get(`tabs:${root}`, null), last = (this.given && props()?.note) || store.get(`last:${root}`, null); // `note`: opened with the tab
         this.tabs = (saved?.list ?? [last]).filter(r => r && vault.files.has(r));
         if (last && vault.files.has(last) && !this.tabs.includes(last)) this.tabs.push(last);
@@ -505,6 +514,7 @@ export default class VaultView extends View {
         if (this.vault === vault && this.file && rels.some(r => r === "" || r === this.file)) await this.fromDisk(cx);
         for (const r of rels) this.media.delete(r);
         await this.loadMedia(cx);
+        await this.loadTimes();
         if (changed) await this.loadRefs(cx);
         cx.notify();
       }
@@ -513,8 +523,13 @@ export default class VaultView extends View {
 
   rows() {
     const v = this.vault;
-    if (this.tree?.version === v.version && this.tree.expanded === this.expandedKey && this.tree.descending === this.descending) return this.tree.rows;
-    const order = this.descending ? (a, b) => collator.compare(b, a) : (a, b) => collator.compare(a, b);
+    const sorted = `${this.descending} ${JSON.stringify(this.sorts)}`;
+    if (this.tree?.version === v.version && this.tree.expanded === this.expandedKey && this.tree.sorted === sorted && this.tree.times === this.times) return this.tree.rows;
+    const az = (a, b) => collator.compare(a, b), za = (a, b) => az(b, a);
+    // One that isn't read yet was made just now.
+    const when = (rel, i) => this.times?.get(rel)?.[i] ?? Infinity;
+    const by = (i, newest) => (a, b) => { const x = when(a, i), y = when(b, i); return x === y ? az(a, b) : (x < y) === newest ? 1 : -1; };
+    const orders = { name: az, "name-down": za, changed: by(0, true), "changed-up": by(0, false), made: by(1, true), "made-up": by(1, false) };
     const children = new Map(); // dir → {dirs: Set, files: []}
     const node = d => children.get(d) ?? children.set(d, { dirs: new Set(), files: [] }).get(d);
     for (const rel of v.files) {
@@ -524,18 +539,42 @@ export default class VaultView extends View {
     }
     for (const d of v.dirs) node(dirOf(d)).dirs.add(d);
     const rows = [];
-    const walk = (d, depth) => {
-      const n = children.get(d);
+    const walk = (d, depth, above) => {
+      const n = children.get(d), sort = this.sorts[d] ?? above;
       if (!n) return;
-      for (const sub of [...n.dirs].sort(order)) {
+      for (const sub of [...n.dirs].sort(sort === "name-down" ? za : az)) {
         rows.push({ rel: sub, dir: true, depth });
-        if (this.expanded.has(sub)) walk(sub, depth + 1);
+        if (this.expanded.has(sub)) walk(sub, depth + 1, sort);
       }
-      for (const f of n.files.sort(order)) rows.push({ rel: f, dir: false, depth });
+      for (const f of n.files.sort(orders[sort] ?? az)) rows.push({ rel: f, dir: false, depth });
     };
-    walk("", 0);
-    this.tree = { version: v.version, expanded: this.expandedKey, descending: this.descending, rows };
+    walk("", 0, this.sortOf(""));
+    this.tree = { version: v.version, expanded: this.expandedKey, sorted, times: this.times, rows };
     return rows;
+  }
+
+  // How a folder's files are ordered: its own choice, else that of the folder around it. "" is the
+  // vault's. Folders come first and always go by name, as in Obsidian.
+  get sorts() { return this.sortsOf?.root === this.vault.root ? this.sortsOf.map : (this.sortsOf = { root: this.vault.root, map: store.get(`sorts:${this.vault.root}`, {}) }).map; }
+  set sorts(map) { this.sortsOf = { root: this.vault.root, map }; store.set(`sorts:${this.vault.root}`, map); }
+
+  sortOf(dir) {
+    for (let d = dir; d; d = dirOf(d)) if (this.sorts[d]) return this.sorts[d];
+    return this.sorts[""] ?? (this.descending ? "name-down" : "name");
+  }
+
+  setSort(dir, sort, cx) {
+    const { [dir]: _old, ...others } = this.sorts;
+    this.sorts = sort ? { ...others, [dir]: sort } : others;
+    cx.spawn(async (cx) => { await this.loadTimes(); cx.notify(); });
+  }
+
+  // Read only while some folder goes by them.
+  async loadTimes() {
+    const vault = this.vault;
+    if (!Object.values(this.sorts).some(s => /^(changed|made)/.test(s))) { this.times = null; return; }
+    const times = await vault.times().catch(() => null);
+    if (times && this.vault === vault) this.times = times;
   }
 
   get expandedKey() { return [...this.expanded].join("\n"); }
@@ -1308,9 +1347,8 @@ export default class VaultView extends View {
       : files ? this.treeList(t) : marks ? this.markList(t) : this.searchList(t);
     const tools = h_flex().h(34).flex_none().items_center().justify_center().gap(4)
       .child(this.tool(t, "files-new", "square-pen", tr("New note"), () => this.openSwitcher()))
-      .child(this.tool(t, "files-sort", "sort", this.descending ? tr("Order: Z to A") : tr("Order: A to Z"), () => {
-        this.descending = !this.descending;
-        store.set("descending", this.descending);
+      .child(this.tool(t, "files-sort", "sort", `${tr("Order")}: ${tr(SORTS[this.sortOf("")])}`, () => {
+        this.menu = { rel: "", x: RIBBON + 40, y: BAR + 34, sub: "sort", alone: true };
       }))
       .child(this.tool(t, "files-collapse", "collapse", tr("Collapse all"), () => { this.expanded.clear(); store.set("expanded", []); }));
     return v_flex().w(this.widths.left ?? 290).flex_none().h_full().min_h(0).bg(t.chrome)
@@ -1368,6 +1406,15 @@ export default class VaultView extends View {
     const v = this.vault, dir = rel === "" || v.dirs.has(rel), note = !dir && isNote(rel);
     const copy = text => (cx) => { cx.write_to_clipboard(text); };
     const open = args => { exec("/usr/bin/open", args).catch(() => {}); };
+    if (this.menu.sub === "sort") {
+      const own = this.sorts[rel], now = this.sortOf(rel);
+      const choice = (sort, label, on) => ({ label: `${on ? "✓" : "\u2003"} ${label}`, act: (cx) => this.setSort(rel, sort, cx) });
+      return [
+        ...(this.menu.alone ? [] : [{ label: `‹ ${tr("Order")}`, stay: true, act: () => { this.menu = { ...this.menu, sub: false }; } }, null]),
+        ...(rel ? [choice(null, tr("As the folder around it"), !own), null] : []),
+        ...Object.entries(SORTS).map(([sort, label]) => choice(sort, tr(label), rel ? own === sort : now === sort)),
+      ];
+    }
     if (this.menu.sub) return [
       { label: `‹ ${tr("Copy path")}`, stay: true, act: () => { this.menu = { ...this.menu, sub: false }; } }, null,
       { label: tr("From the vault"), act: copy(rel) },
@@ -1382,7 +1429,8 @@ export default class VaultView extends View {
     ];
     const marked = this.marks.some(m => m.path === rel);
     const reveal = { label: tr("Show in Finder"), act: () => open(rel ? ["-R", v.abs(rel)] : [v.root]) };
-    if (rel === "") return [...into, null, reveal];
+    const sort = { label: tr("Order"), more: true, stay: true, act: () => { this.menu = { ...this.menu, sub: "sort" }; } };
+    if (rel === "") return [...into, null, sort, null, reveal];
     return [
       ...(dir ? into : note ? [{ label: tr("Open in a new tab"), act: (cx) => cx.spawn(async (cx) => this.openNote(rel, cx, { newTab: true })) }] : []),
       ...(dir || note ? [null] : []),
@@ -1393,7 +1441,7 @@ export default class VaultView extends View {
         this.find.set_value(`path:"${rel}" `);
         this.find.focus();
         this.searchText(cx);
-      } }] : []),
+      } }, sort] : []),
       { label: marked ? tr("Remove the bookmark") : tr("Bookmark"), act: (cx) => this.change(cx, async () => { await toggleBookmark(v, rel, dir); this.marks = await bookmarks(v); }) },
       null,
       { label: tr("Copy path"), more: true, stay: true, act: () => { this.menu = { ...this.menu, sub: true }; } },
@@ -1564,6 +1612,7 @@ export default class VaultView extends View {
       this.back = this.back.map(now);
       this.forward = this.forward.map(now);
       this.expanded = new Set([...this.expanded].map(now));
+      this.sorts = Object.fromEntries(Object.entries(this.sorts).map(([d, sort]) => [now(d) || "", sort]));
       store.set("expanded", [...this.expanded]);
       this.saveTabs();
       this.reveal(to);

@@ -75,6 +75,18 @@ export class Vault {
     this.version++;
   }
 
+  // When each file was changed and made: Map(file → [changed, made]), in seconds.
+  async times() {
+    const { stdout } = await exec("/usr/bin/find", [".", "-mindepth", "1", "(", "-name", ".*", "-o", "-name", "node_modules", ")", "-prune", "-o", "-type", "f",
+      "-exec", "/usr/bin/stat", "-f", "%Fm %FB %N", "{}", "+"], { cwd: this.root, timeout: 60000 });
+    const out = new Map();
+    for (const line of stdout.split("\n")) {
+      const [, changed, made, path] = /^([\d.]+) ([\d.-]+) \.\/(.*)$/.exec(line) ?? [];
+      if (path) out.set(path.normalize("NFC"), [Number(changed), Number(made)]);
+    }
+    return out;
+  }
+
   // Links and aliases of every note in one grep each (inline code and fences aren't skipped
   // here; a note read again on change is parsed fully).
   async scanLinks() {
